@@ -52,10 +52,24 @@ def test_money_flow_never_publishes_or_backs_up_after_a_pipeline_failure() -> No
     )
 
 
-def test_ci_runs_full_code_checks_unless_a_bot_changed_only_publishable_data() -> None:
-    text = _workflow("ci.yml")
+def test_ci_only_skips_jobs_when_their_change_conditions_allow_it() -> None:
+    ci = yaml.load(_workflow("ci.yml"), Loader=yaml.BaseLoader)
+    jobs = ci["jobs"]
+    gating_script = next(step for step in jobs["changes"]["steps"] if step.get("id") == "classify")
+    assert "tools/ci_data_refresh.py" in gating_script["run"]
+    assert "--github-output" in gating_script["run"]
+    assert "github.event.pull_request.base.sha" in gating_script["env"]["BASE_SHA"]
+    assert "github.run_id" in ci["concurrency"]["group"]
 
-    assert "tools/ci_data_refresh.py" in text
-    for job in ("lint", "deps", "firewall", "secrets", "typecheck", "test", "delivery"):
-        assert f"  {job}:\n    needs: changes\n    if: needs.changes.outputs.data_refresh_only != 'true'" in text
-    assert "  sql-contracts:\n    runs-on: ubuntu-latest" in text
+    bot_guard = "needs.changes.outputs.data_refresh_only != 'true'"
+    docs_guard = "needs.changes.outputs.docs_only != 'true'"
+    for name in ("lint", "firewall", "secrets"):
+        assert jobs[name]["if"] == bot_guard
+    for name in ("typecheck", "test", "delivery", "slow-contracts"):
+        assert jobs[name]["if"] == f"{bot_guard} && {docs_guard}"
+    assert jobs["sql-contracts"]["if"] == docs_guard
+    assert jobs["deps"]["if"] == f"{bot_guard} && needs.changes.outputs.dependency_inputs_changed != 'false'"
+    assert jobs["links"]["if"] == f"{bot_guard} && needs.changes.outputs.link_inputs_changed != 'false'"
+    for job in jobs.values():
+        if "if" in job:
+            assert job["needs"] == "changes"

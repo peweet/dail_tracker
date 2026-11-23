@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tools import ci_data_refresh
 from tools.ci_data_refresh import is_data_refresh_only, is_publish_path, paths_between
 from tools.publish_data import _validate
 
@@ -69,3 +70,51 @@ def test_classifier_fails_closed_for_renamed_publishable_data(monkeypatch: pytes
     )
 
     assert paths_between("base", "head") is None
+
+
+@pytest.mark.parametrize(
+    ("changes", "docs_only", "dependency_inputs_changed", "link_inputs_changed"),
+    [
+        (None, False, True, True),
+        ([], False, True, True),
+        ([("M", "doc/README.md")], True, False, True),
+        ([("A", "doc/archive/New guide.md")], True, False, True),
+        ([("D", "doc/README.md")], False, False, True),
+        ([("M", "README.md")], False, False, True),
+        ([("M", "doc/contracts/data.yaml")], False, False, False),
+        ([("M", "api/main.py")], False, False, False),
+        ([("M", "api/main.py"), ("M", "doc/README.md")], False, False, True),
+        ([("M", "data/silver/cro/companies.parquet")], False, False, False),
+        ([("D", "api/linked-file.py")], False, False, True),
+        ([("T", "doc/reference.txt")], False, False, True),
+        ([("M", "requirements.txt")], False, True, False),
+        ([("M", "lychee.toml")], False, False, True),
+        ([("M", ".github/workflows/ci.yml")], False, True, True),
+        ([("M", "tools/ci_data_refresh.py")], False, True, True),
+    ],
+)
+def test_ci_routes_documentation_links_and_dependency_changes(
+    changes, docs_only, dependency_inputs_changed, link_inputs_changed
+) -> None:
+    assert ci_data_refresh.classify_ci_changes(changes, event="pull_request", actor="contributor") == {
+        "data_refresh_only": False,
+        "docs_only": docs_only,
+        "dependency_inputs_changed": dependency_inputs_changed,
+        "link_inputs_changed": link_inputs_changed,
+    }
+
+
+@pytest.mark.parametrize(
+    ("event", "actor", "expected"),
+    [
+        ("push", "github-actions[bot]", True),
+        ("push", "contributor", False),
+        ("pull_request", "github-actions[bot]", False),
+    ],
+)
+def test_only_the_existing_bot_push_can_skip_code_and_security_checks(event, actor, expected) -> None:
+    flags = ci_data_refresh.classify_ci_changes(
+        [("M", "data/gold/parquet/procurement_awards.parquet")], event=event, actor=actor
+    )
+    assert flags["data_refresh_only"] is expected
+    assert flags["docs_only"] is False

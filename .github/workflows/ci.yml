@@ -6,38 +6,50 @@ on:
   pull_request:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # Every PR run covers the whole proposed merge. A push covers its own diff,
+  # so a docs-only push must not cancel an earlier code or data check on main.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
-  # When GitHub delivers a bot-originated data-only push, this cheap classifier
-  # lets it skip code-only lint/typecheck/test/container jobs while the SQL/data
-  # contracts still run below. The GITHUB_TOKEN refresh lanes are independently
-  # protected by tools.publish_data's pre-publish integrity gate: their pushes
-  # do not create a second CI event. Any unknown actor, diff, rename, or path
-  # falls back to the full CI matrix.
+  # Scope dependency and link checks to their inputs. Documentary-only changes
+  # still run the index, links and security checks. Trusted refresh-only pushes
+  # retain the SQL/data checks and the existing pre-publish integrity gate.
   changes:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       data_refresh_only: ${{ steps.classify.outputs.data_refresh_only }}
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+      dependency_inputs_changed: ${{ steps.classify.outputs.dependency_inputs_changed }}
+      link_inputs_changed: ${{ steps.classify.outputs.link_inputs_changed }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
+          persist-credentials: false
       - id: classify
         shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTOR: ${{ github.actor }}
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
-          if [ "${{ github.event_name }}" != "push" ] || [ "${{ github.actor }}" != "github-actions[bot]" ]; then
-            echo "data_refresh_only=false" >> "$GITHUB_OUTPUT"
-            exit 0
+          if [[ -n "$BASE_SHA" && "$BASE_SHA" != 0000000000000000000000000000000000000000 ]] &&
+             ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA" ||
+              echo "::notice::Comparison commit unavailable. Running all CI checks."
           fi
-          before="${{ github.event.before }}"
-          if [ "$before" = "0000000000000000000000000000000000000000" ]; then
-            echo "data_refresh_only=false" >> "$GITHUB_OUTPUT"
-            exit 0
+          classification=$(mktemp)
+          if python tools/ci_data_refresh.py --base "$BASE_SHA" --head "$HEAD_SHA" \
+            --github-output "$classification" --event "$EVENT" --actor "$ACTOR"; then
+            cat "$classification" >> "$GITHUB_OUTPUT"
+          else
+            # Unset selector outputs default to running the dependent jobs.
+            echo "::warning::CI selector failed. Running all CI checks."
           fi
-          data_refresh_only="$(python tools/ci_data_refresh.py --base "$before" --head "${{ github.sha }}")"
-          echo "data_refresh_only=$data_refresh_only" >> "$GITHUB_OUTPUT"
 
   lint:
     needs: changes
@@ -67,7 +79,7 @@ jobs:
   # into moved or deleted files had built up in doc/ with nothing to catch them.
   links:
     needs: changes
-    if: needs.changes.outputs.data_refresh_only != 'true'
+    if: needs.changes.outputs.data_refresh_only != 'true' && needs.changes.outputs.link_inputs_changed != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -86,7 +98,7 @@ jobs:
   # deployed app on different versions than CI tested.
   deps:
     needs: changes
-    if: needs.changes.outputs.data_refresh_only != 'true'
+    if: needs.changes.outputs.data_refresh_only != 'true' && needs.changes.outputs.dependency_inputs_changed != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -143,7 +155,7 @@ jobs:
 
   typecheck:
     needs: changes
-    if: needs.changes.outputs.data_refresh_only != 'true'
+    if: needs.changes.outputs.data_refresh_only != 'true' && needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -160,7 +172,7 @@ jobs:
 
   test:
     needs: changes
-    if: needs.changes.outputs.data_refresh_only != 'true'
+    if: needs.changes.outputs.data_refresh_only != 'true' && needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -201,7 +213,7 @@ jobs:
 
   slow-contracts:
     needs: changes
-    if: needs.changes.outputs.data_refresh_only != 'true'
+    if: needs.changes.outputs.data_refresh_only != 'true' && needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -217,7 +229,7 @@ jobs:
   # Docker resources.
   delivery:
     needs: changes
-    if: needs.changes.outputs.data_refresh_only != 'true'
+    if: needs.changes.outputs.data_refresh_only != 'true' && needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -274,6 +286,8 @@ jobs:
   # the real committed data instead of the small CI fixtures. A column rename or
   # cast break in any view now fails CI instead of shipping a silently-empty page.
   sql-contracts:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
