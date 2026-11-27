@@ -78,12 +78,14 @@ Reach for the cheap path **first**; escalate to reading files only when it genui
 | understand a whole module / cross-cutting behaviour | Read the file if it fits, else use a scoped exploration subagent | iterating small scoped tools |
 | a sweep across many files | one scoped exploration subagent (dumps stay in its context) | many main-thread Reads |
 | a well-briefed build (files+constraints+check known) | a lean implementation subagent; brief must name files, change, acceptance check | building in a long main thread |
+| find files by name or pattern? | `Glob` **with a `path`** (for private files, a path inside `planning/product`) | Glob with no path: it walks ignored trees and timed out 19 times of 19 (transcript audit, 31 days to 2026-11-20) |
 
 **Escalate explicitly:** after 2–3 scoped calls without an answer, say the cheap path can't answer and Read the specific span. Don't tool-fragment a small file — if it fits in one bounded Read, read it.
 
 ## Token & context discipline
 
 - **Delegate broad sweeps** only when output is much smaller than input (a conclusion from bulky reading). A subagent pays its own context cost, so batch related questions into one spawn and never spawn for a bounded lookup a cheap tool answers. Scope every `Grep`/`Glob`; throwaway scripts print counts/top-N, never raw dumps.
+- **Batch independent lookups.** Reads, searches and listings that do not depend on each other go in one message: every model call re-reads the whole context, and 72% of tool-using calls carried a single tool call (transcript audit, 31 days to 2026-11-20).
 - **`/clear` between unrelated tasks.** Before re-deriving a known trap, run `python tools/dev.py discoveries <topic>`. Optional local memory is supplemental and may be stale; verify every named file or flag in the current tree.
 - **When compacting or summarizing a session,** preserve verbatim: the modified-file list, commands still to run, and the user's requirements and errors.
 
