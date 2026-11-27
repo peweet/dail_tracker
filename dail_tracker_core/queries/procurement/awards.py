@@ -12,7 +12,7 @@ import logging
 
 import duckdb
 
-from dail_tracker_core.queries import make_runner
+from dail_tracker_core.queries import make_runner, with_limit
 from dail_tracker_core.queries.procurement._shared import (
     _COMPETITION_ORDER,
     _RANK_ORDER,
@@ -48,9 +48,7 @@ def supplier_summary(
     else:
         sql = f"SELECT {_SUPPLIER_COLS} FROM v_procurement_supplier_year_summary WHERE year = ? ORDER BY {order}"
         params.append(int(year))
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(int(limit))
+    sql = with_limit(sql, params, limit)
     return _run(conn, sql, params)
 
 
@@ -128,9 +126,7 @@ def competition(
         f" ORDER BY {order}"
     )
     params: list = [int(min_lots)]
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(int(limit))
+    sql = with_limit(sql, params, limit)
     return _run(conn, sql, params)
 
 
@@ -178,9 +174,7 @@ def bid_signal(
     sql = f"SELECT {cols} FROM v_procurement_bid_signal WHERE {' AND '.join(where)}"
     # Group sectors together, biggest trade first within each (the page renders sector headers).
     sql += " ORDER BY sector_label, n_awards_total DESC"
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(int(limit))
+    sql = with_limit(sql, params, limit)
     return _run(conn, sql, params)
 
 
@@ -247,9 +241,7 @@ def cpv_summary_real(
         " ORDER BY n_awards_valued DESC"
     )
     params: list = [int(min_valued)]
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(int(limit))
+    sql = with_limit(sql, params, limit)
     return _run(conn, sql, params)
 
 
@@ -308,9 +300,7 @@ def authority_summary(
     else:
         sql = f"SELECT {cols} FROM v_procurement_authority_year_summary WHERE year = ? ORDER BY {order}"
         params.append(int(year))
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(int(limit))
+    sql = with_limit(sql, params, limit)
     return _run(conn, sql, params)
 
 
@@ -334,9 +324,7 @@ def cpv_summary(
     else:
         sql = f"SELECT {cols} FROM v_procurement_cpv_year_summary WHERE year = ? ORDER BY {order}"
         params.append(int(year))
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(int(limit))
+    sql = with_limit(sql, params, limit)
     return _run(conn, sql, params)
 
 

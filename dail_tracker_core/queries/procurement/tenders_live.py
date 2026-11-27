@@ -12,7 +12,7 @@ import logging
 
 import duckdb
 
-from dail_tracker_core.queries import make_runner
+from dail_tracker_core.queries import make_runner, with_limit
 from dail_tracker_core.results import QueryResult
 
 _log = logging.getLogger(__name__)
@@ -58,9 +58,7 @@ def live_tenders(
         params.append(sector)
     if where:
         sql += " WHERE " + " AND ".join(where)
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(int(limit))
+    sql = with_limit(sql, params, limit)
     return _run(conn, sql, params)
 
 
@@ -133,7 +131,5 @@ def expiring_contracts_etenders(
         " ORDER BY est_end_date ASC"
     )
     params: list = [int(months_ahead)]
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(int(limit))
+    sql = with_limit(sql, params, limit)
     return _run(conn, sql, params)

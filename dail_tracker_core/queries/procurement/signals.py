@@ -12,7 +12,7 @@ import logging
 
 import duckdb
 
-from dail_tracker_core.queries import make_runner
+from dail_tracker_core.queries import make_runner, with_limit
 from dail_tracker_core.results import QueryResult
 
 _log = logging.getLogger(__name__)
@@ -61,9 +61,7 @@ def eu_tam_state_aid(conn: duckdb.DuckDBPyConnection, *, limit: int | None = Non
         " ORDER BY aid_element_value DESC NULLS LAST, date_granted DESC NULLS LAST"
     )
     params: list = []
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(int(limit))
+    sql = with_limit(sql, params, limit)
     return _run(conn, sql, params)
 
 

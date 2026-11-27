@@ -12,7 +12,7 @@ import logging
 
 import duckdb
 
-from dail_tracker_core.queries import make_runner
+from dail_tracker_core.queries import make_runner, with_limit
 from dail_tracker_core.queries.procurement._shared import _TED_ORDER
 from dail_tracker_core.results import QueryResult
 
@@ -93,9 +93,7 @@ def ted_supplier_summary(
     order = _TED_ORDER.get(order_by, _TED_ORDER["awards"])
     sql = f"SELECT * FROM v_procurement_ted_supplier_summary ORDER BY {order}"
     params: list = []
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(int(limit))
+    sql = with_limit(sql, params, limit)
     return _run(conn, sql, params)
 
 
@@ -189,9 +187,7 @@ def ted_tenders(
     if where:
         sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY dispatch_date DESC"
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(int(limit))
+    sql = with_limit(sql, params, limit)
     return _run(conn, sql, params)
 
 
@@ -273,7 +269,5 @@ def expiring_contracts(
     if frameworks_only:
         sql += " AND is_multi_supplier_framework"
     sql += " ORDER BY contract_end_date_est ASC"
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(int(limit))
+    sql = with_limit(sql, params, limit)
     return _run(conn, sql, params)

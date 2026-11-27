@@ -12,7 +12,7 @@ import logging
 
 import duckdb
 
-from dail_tracker_core.queries import make_runner
+from dail_tracker_core.queries import make_runner, with_limit
 from dail_tracker_core.queries.procurement._shared import _PAYMENT_TIERS, _PAYMENTS_REAL_TIERS
 from dail_tracker_core.results import QueryResult
 
@@ -115,9 +115,7 @@ def payments_publisher_summary(
         "SELECT * FROM v_procurement_payments_publisher_summary WHERE realisation_tier = ? ORDER BY total_safe_eur DESC"
     )
     params: list = [_tier(tier)]
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(int(limit))
+    sql = with_limit(sql, params, limit)
     return _run(conn, sql, params)
 
 
@@ -129,9 +127,7 @@ def payments_supplier_summary(
         "SELECT * FROM v_procurement_payments_supplier_summary WHERE realisation_tier = ? ORDER BY total_safe_eur DESC"
     )
     params: list = [_tier(tier)]
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(int(limit))
+    sql = with_limit(sql, params, limit)
     return _run(conn, sql, params)
 
 

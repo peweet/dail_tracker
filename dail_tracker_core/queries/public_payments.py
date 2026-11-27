@@ -25,7 +25,7 @@ import logging
 
 import duckdb
 
-from dail_tracker_core.queries import make_runner
+from dail_tracker_core.queries import make_runner, with_limit
 from dail_tracker_core.results import QueryResult
 
 _log = logging.getLogger(__name__)
@@ -88,9 +88,7 @@ def publisher_summary(
     order = _PUBLISHER_ORDER.get(order_by, _PUBLISHER_ORDER["value"])
     sql = f"SELECT * FROM v_public_payments_publisher_summary ORDER BY {order}"
     params: list = []
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(int(limit))
+    sql = with_limit(sql, params, limit)
     return _run(conn, sql, params)
 
 
@@ -102,9 +100,7 @@ def supplier_summary(
     order = _SUPPLIER_ORDER.get(order_by, _SUPPLIER_ORDER["value"])
     sql = f"SELECT * FROM v_public_payments_supplier_summary ORDER BY {order}"
     params: list = []
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(int(limit))
+    sql = with_limit(sql, params, limit)
     return _run(conn, sql, params)
 
 
@@ -131,9 +127,7 @@ def publisher_lines(
         sql += " AND year = ?"
         params.append(int(year))
     sql += f" ORDER BY {order}"
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(int(limit))
+    sql = with_limit(sql, params, limit)
     return _run(conn, sql, params)
 
 
@@ -149,9 +143,7 @@ def supplier_lines(
     order = _LINE_ORDER.get(order_by, _LINE_ORDER["value"])
     params: list = [supplier_normalised]
     sql = f"SELECT {_LINE_COLS} FROM v_public_payments WHERE supplier_normalised = ? ORDER BY {order}"
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(int(limit))
+    sql = with_limit(sql, params, limit)
     return _run(conn, sql, params)
 
 
@@ -192,9 +184,7 @@ def category_suppliers(
         " ORDER BY total_safe_eur DESC NULLS LAST, n_lines DESC"
     )
     params: list = [spend_category]
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(int(limit))
+    sql = with_limit(sql, params, limit)
     return _run(conn, sql, params)
 
 
@@ -231,7 +221,5 @@ def supplier_quarter_totals(
         " GROUP BY year, quarter, period"
         " ORDER BY year DESC NULLS LAST, quarter DESC NULLS LAST"
     )
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(int(limit))
+    sql = with_limit(sql, params, limit)
     return _run(conn, sql, params)
