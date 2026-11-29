@@ -38,7 +38,7 @@ def test_siting_profile_targets_the_private_locked_runtime(monkeypatch, tmp_path
         str(dev_env.ROOT / "planning" / "product"),
         "--locked",
         "--python",
-        dev_env.python_request(),
+        dev_env.python_request(dev_env.PRIVATE_SITING_PROJECT),
         "--no-install-project",
         "--only-group",
         "siting-engine",
@@ -71,6 +71,18 @@ def test_profile_arguments_are_locked_and_explicit() -> None:
 def test_python_request_is_an_exact_64_bit_312_interpreter() -> None:
     assert Path(dev_env.python_request()).resolve() == Path(dev_env.sys.executable).resolve()
     assert dev_env.struct.calcsize("P") * 8 == 64
+
+
+def test_a_nested_project_pinned_to_another_version_gets_a_64_bit_request_for_it(tmp_path: Path) -> None:
+    project = tmp_path / "nested"
+    project.mkdir()
+    pin = project / ".python-version"
+    pin.write_text("3.14\n", encoding="utf-8")
+    expected = "cpython-3.14-windows-x86_64-none" if os.name == "nt" else "cpython-3.14"
+    assert dev_env.python_request(project) == expected
+    # A pin equal to the bootstrap's version keeps the exact interpreter, as for the public project.
+    pin.write_text(f"{dev_env.sys.version_info.major}.{dev_env.sys.version_info.minor}\n", encoding="utf-8")
+    assert Path(dev_env.python_request(project)).resolve() == Path(dev_env.sys.executable).resolve()
 
 
 def test_uv_failure_classification_does_not_call_cache_failure_lock_drift() -> None:

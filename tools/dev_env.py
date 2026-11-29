@@ -92,9 +92,19 @@ def environment_python(path: Path) -> Path:
     return environment_bin(path) / ("python.exe" if os.name == "nt" else "python")
 
 
-def python_request() -> str:
-    """Return the exact 64-bit Python 3.12 interpreter running this wrapper."""
+def python_request(project: Path = ROOT) -> str:
+    """Return the interpreter uv builds a profile's environment with.
 
+    Normally the exact 64-bit Python 3.12 interpreter running this wrapper. A nested project whose
+    own ``.python-version`` names another version (the private engine moved to 3.14) gets that
+    version as a 64-bit request instead, which uv resolves itself.
+    """
+
+    pin = project / ".python-version"
+    if project != ROOT and pin.is_file():
+        version = pin.read_text(encoding="utf-8").strip()
+        if version != f"{sys.version_info.major}.{sys.version_info.minor}":
+            return f"cpython-{version}-windows-x86_64-none" if os.name == "nt" else f"cpython-{version}"
     bits = struct.calcsize("P") * 8
     if sys.version_info[:2] != (3, 12) or bits != 64:
         raise RuntimeError(
@@ -109,7 +119,7 @@ def uv_profile_args(profile: str) -> tuple[str, ...]:
     args: list[str] = []
     if spec.project != ROOT:
         args.extend(("--project", str(spec.project)))
-    args.extend(("--locked", "--python", python_request()))
+    args.extend(("--locked", "--python", python_request(spec.project)))
     if spec.no_install_project:
         args.append("--no-install-project")
     group_flag = "--only-group" if spec.only_groups else "--group"
