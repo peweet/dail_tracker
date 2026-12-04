@@ -26,6 +26,10 @@ PYTHON = sys.executable
 # for a cargo-built binary. Resolve the console-script installed alongside PYTHON.
 RUMDL = str(Path(PYTHON).parent / ("rumdl.exe" if os.name == "nt" else "rumdl"))
 UV = shutil.which("uv") or "uv"
+# The fast lane leaves out: integration / bronze (need pipeline output beyond gold), sql (its own
+# task against committed gold), sources (external network; source health runs on a schedule in
+# nightly.yml), layers (the siting layer cache is not in the public checkout) and slow / crosshair
+# (the explicit test-slow task).
 FAST_MARKERS = (
     "not integration and not sql and not sources and not bronze and not layers and not slow and not crosshair"
 )
@@ -56,12 +60,24 @@ DEV_PROFILE_MODULES = (
     "sqlglot",
 )
 STDLIB_TASKS = frozenset({"job-status"})
+# Without committed gold every SQL contract skips and the run goes falsely green.
+GOLD_SENTINEL = "data/gold/parquet/current_dail_vote_history.parquet"
+# Tasks whose tests read the committed gold instead of the small CI fixtures.
+INTEGRATION_ENV_TASKS = frozenset({"sql-contracts", "test-integration"})
 
 
 @dataclass(frozen=True)
 class Task:
     description: str
     commands: tuple[tuple[str, ...], ...]
+
+
+@dataclass(frozen=True)
+class Group:
+    """A named run of tasks; each member keeps its own commands and environment."""
+
+    description: str
+    tasks: tuple[str, ...]
 
 
 TASKS: dict[str, Task] = {
@@ -109,7 +125,8 @@ TASKS: dict[str, Task] = {
     # The committed-gold data contract. These run in CI's sql-contracts job and previously had no
     # local entry point at all, so a silent row/content/match-rate regression in gold was only
     # discoverable after a push. They cost ~13s together and read committed parquet, so they work
-    # on any clone.
+    # on any clone. Each compares against a committed baseline in data/_meta/; an intended change
+    # re-baselines with the script's --update-baseline flag, as its own commit.
     "gold-guards": Task(
         "Gold completeness, content-drift and extraction match-rate guards",
         (
@@ -144,17 +161,44 @@ TASKS: dict[str, Task] = {
         "Fail when ignored-but-present files sit under test/ (pass-locally-fail-in-CI trap)",
         ((PYTHON, "tools/check_test_fixture_divergence.py"),),
     ),
-    "deps": Task(
-        "Check lock/export parity and the undeclared-import contract",
-        (
-            (PYTHON, "tools/check_dependency_state.py"),
-            (PYTHON, "tools/check_dependency_declarations.py"),
-        ),
+    # pyproject.toml (intent) -> uv.lock (resolved) -> requirements.txt (the app-runtime export).
+    "lock": Task(
+        "Check that uv.lock matches pyproject.toml and requirements.txt is its current export",
+        ((PYTHON, "tools/check_dependency_state.py"),),
+    ),
+    "declarations": Task(
+        "Fail on any import of a package pyproject.toml does not declare",
+        ((PYTHON, "tools/check_dependency_declarations.py"),),
+    ),
+    # Module-level import guards turn a missing capability into skipped tests, which reads green.
+    "profile": Task(
+        "Prove every module of the dev profile imports, so no capability test skips silently",
+        ((PYTHON, "-c", "import services.runtime_env; import " + ", ".join(DEV_PROFILE_MODULES)),),
     ),
     "test": Task("Run pytest with caller-supplied arguments", ((PYTHON, "-m", "pytest"),)),
     "test-fast": Task(
         "Run the deterministic, low-memory pytest lane",
         ((PYTHON, "-m", "pytest", "-q", "-m", FAST_MARKERS),),
+    ),
+    # Coverage is a backslide ratchet, not a target. The floor sits just under the measured figure
+    # so ordinary churn does not flap the build, while deleting or bypassing a meaningful chunk of
+    # tested code fails. What counts is pinned in [tool.coverage.run] in pyproject.toml. RAISE the
+    # floor when a tree genuinely improves; never lower it to turn a red build green.
+    "test-cov": Task(
+        "Run the fast pytest lane with the coverage backslide floor",
+        (
+            (
+                PYTHON,
+                "-m",
+                "pytest",
+                "-q",
+                "-m",
+                FAST_MARKERS,
+                "--cov",
+                "--cov-report=term-missing:skip-covered",
+                "--cov-fail-under=38",
+            ),
+        ),
     ),
     "test-slow": Task(
         "Run the explicit timing, stress, and symbolic-execution pytest lane",
@@ -170,7 +214,15 @@ TASKS: dict[str, Task] = {
     ),
     "sql-contracts": Task(
         "Run SQL contracts against committed gold data",
-        ((PYTHON, "-m", "pytest", "-q", "-m", "sql"),),
+        (
+            (
+                PYTHON,
+                "-c",
+                f"import pathlib, sys; sys.exit(0 if pathlib.Path({GOLD_SENTINEL!r}).is_file() "
+                f"else 'committed gold is missing: {GOLD_SENTINEL}')",
+            ),
+            (PYTHON, "-m", "pytest", "-q", "-m", "sql"),
+        ),
     ),
 }
 
@@ -178,7 +230,8 @@ CHECK_TASKS = (
     "lint",
     "format-check",
     "type",
-    "deps",
+    "lock",
+    "declarations",
     "firewall",
     "conventions",
     "untracked-imports",
@@ -189,24 +242,61 @@ CHECK_TASKS = (
     "test-fast",
 )
 
-# `check` is the fast iteration gate. PREFLIGHT is the pre-push/pre-release gate: everything CI
-# will run that can run locally, so a red build is discovered in ~1 minute here instead of after a
-# push. The gap it closes was real — the private-IP guard, the expected-failures register and the
-# three gold data-contract guards existed only in CI or a git hook, so nothing surfaced them during
-# ordinary local work.
-#
-# NOT included, deliberately: CI's `delivery` job (wheel build, API image build, non-root container
-# smoke) and `pytest -m sql`. Those need Docker or a long run; putting them here would make the
-# gate slow enough that people stop running it, which is worse than not having it.
-PREFLIGHT_TASKS = (
-    *CHECK_TASKS,
-    "test-slow",
-    "private-ip",
-    "private-doc-content",
-    "expected-failures",
-    "imports-execute",
-    "gold-guards",
+# ── CI groups ────────────────────────────────────────────────────────────────
+# Each check job in .github/workflows/ci.yml runs exactly one `ci-<job>` group through this file,
+# so a check's command line exists once, here. CI then runs the same commands as a local run, and
+# when Actions cannot run (no minutes, an outage) `preflight` below still runs every one of them.
+# test/tools/test_ci_uses_dev_tasks.py fails when a job runs a check any other way.
+CI_GROUPS: dict[str, Group] = {
+    "ci-lint": Group("The CI lint job", ("lint", "format-check", "doc-index", "mcp-catalog", "ui-contracts")),
+    "ci-deps": Group("The CI deps job (runs when dependency inputs change)", ("lock",)),
+    "ci-firewall": Group("The CI firewall job", ("firewall", "private-ip", "untracked-imports")),
+    "ci-typecheck": Group("The CI typecheck job", ("type",)),
+    "ci-test": Group("The CI test job", ("profile", "expected-failures", "test-cov")),
+    "ci-slow-contracts": Group("The CI slow-contracts job", ("test-slow",)),
+    "ci-sql-contracts": Group("The CI sql-contracts job", ("gold-guards", "sql-contracts")),
+}
+
+# Gate tasks no CI group runs, and why. Preflight runs every one of them.
+LOCAL_ONLY_TASKS: dict[str, str] = {
+    "private-doc-content": "reads the private checkout, which public CI never has",
+    "fixture-divergence": "looks for ignored files under test/, which a clean checkout never has",
+    "conventions": "CI runs the same ratchet inside the test job (test/tools/test_conventions.py)",
+    "declarations": "not yet run on a Linux runner; move it into ci-lint after one green run there",
+    "imports-execute": "not yet run on a Linux runner; move it into ci-firewall after one green run there",
+}
+# CI tasks preflight leaves out, and why: a gate slow enough that people skip it is worse than none.
+# CI's `delivery` job (wheel, API image, non-root container smoke) needs Docker and has no task.
+CI_ONLY_TASKS: dict[str, str] = {
+    "sql-contracts": "executes every registered view against committed gold; too long for a push gate",
+}
+# `check` tasks that a CI group runs in a stricter form.
+SUPERSEDED_IN_CI: dict[str, str] = {"test-fast": "test-cov"}
+
+# `check` is the fast iteration gate. PREFLIGHT is the pre-push/pre-release gate, derived from the
+# CI groups: every CI task except CI_ONLY_TASKS, then LOCAL_ONLY_TASKS. A red build is found here in
+# minutes instead of after a push, and a task added to a CI group joins preflight with no second edit.
+PREFLIGHT_TASKS = tuple(
+    dict.fromkeys(
+        (
+            *(task for group in CI_GROUPS.values() for task in group.tasks if task not in CI_ONLY_TASKS),
+            *LOCAL_ONLY_TASKS,
+        )
+    )
 )
+
+
+def build_groups(check: tuple[str, ...], preflight: tuple[str, ...]) -> dict[str, Group]:
+    """Every runnable group name, given the final check and preflight lists."""
+    return {
+        "check": Group("Local approximation of the deterministic CI merge gates", check),
+        "preflight": Group("Every CI check that runs here, plus the local-only guards", preflight),
+        "deps": Group("Lock/export parity and the undeclared-import contract", ("lock", "declarations")),
+        **CI_GROUPS,
+    }
+
+
+RESERVED_NAMES = frozenset({"verify", *build_groups((), ())})
 
 
 # ── private tasks ────────────────────────────────────────────────────────────
@@ -239,7 +329,7 @@ def merge_private_tasks(
     """Public tasks plus the private ones; a private name may never replace a public one."""
     merged = dict(tasks)
     for name, (description, commands) in module.TASKS.items():
-        if name in merged or name in {"verify", "check", "preflight"}:
+        if name in merged or name in RESERVED_NAMES:
             raise ValueError(f"private task {name!r} would replace a public task")
         merged[name] = Task(description, tuple(tuple(command) for command in commands))
     private_check = tuple(module.CHECK_TASKS)
@@ -256,17 +346,17 @@ if PRIVATE is not None:
     TASKS, STDLIB_TASKS, CHECK_TASKS, PREFLIGHT_TASKS = merge_private_tasks(
         PRIVATE, TASKS, STDLIB_TASKS, CHECK_TASKS, PREFLIGHT_TASKS
     )
+GROUPS = build_groups(CHECK_TASKS, PREFLIGHT_TASKS)
 
 
 def task_names() -> tuple[str, ...]:
-    return (*(("verify",) if PRIVATE is not None else ()), "check", "preflight", *TASKS)
+    return (*(("verify",) if PRIVATE is not None else ()), *GROUPS, *TASKS)
 
 
 def commands_for(name: str, extra: tuple[str, ...] = ()) -> tuple[tuple[str, ...], ...]:
-    if name == "check":
-        return tuple(command for task in CHECK_TASKS for command in TASKS[task].commands)
-    if name == "preflight":
-        return tuple(command for task in PREFLIGHT_TASKS for command in TASKS[task].commands)
+    """A task's commands, with extra arguments on its last one; a group's commands ignore extras."""
+    if name in GROUPS:
+        return tuple(command for task in GROUPS[name].tasks for command in TASKS[task].commands)
     if name not in TASKS:
         raise KeyError(name)
     commands = TASKS[name].commands
@@ -328,18 +418,23 @@ def _reexec_in_dev_profile(args: list[str]) -> int | None:
     return subprocess.run(command, cwd=ROOT, env=env).returncode
 
 
+def _steps(name: str, extra: tuple[str, ...]) -> tuple[tuple[str, tuple[tuple[str, ...], ...]], ...]:
+    """(task, commands) pairs, so each member of a group keeps its own environment."""
+    if name in GROUPS:
+        return tuple((task, TASKS[task].commands) for task in GROUPS[name].tasks)
+    return ((name, commands_for(name, extra)),)
+
+
 def run_task(name: str, extra: tuple[str, ...] = (), *, dry_run: bool = False) -> int:
-    commands = commands_for(name, extra)
-    for command in commands:
-        print(f"-> {_display(command)}")
-        if dry_run:
-            continue
-        env = None
-        if name in {"sql-contracts", "test-integration"}:
-            env = dict(os.environ, DAIL_INTEGRATION_TESTS="1")
-        completed = subprocess.run(command, cwd=ROOT, env=env)
-        if completed.returncode:
-            return completed.returncode
+    for task, commands in _steps(name, extra):
+        env = dict(os.environ, DAIL_INTEGRATION_TESTS="1") if task in INTEGRATION_ENV_TASKS else None
+        for command in commands:
+            print(f"-> {_display(command)}")
+            if dry_run:
+                continue
+            completed = subprocess.run(command, cwd=ROOT, env=env)
+            if completed.returncode:
+                return completed.returncode
     return 0
 
 
@@ -347,7 +442,8 @@ def print_tasks() -> None:
     width = max(len(name) for name in task_names())
     if PRIVATE is not None:
         print(f"{'verify':<{width}}  Focused checks selected from the Git diff; successful states are cached")
-    print(f"{'check':<{width}}  Local approximation of the deterministic CI merge gates")
+    for name, group in GROUPS.items():
+        print(f"{name:<{width}}  {group.description}")
     for name, task in TASKS.items():
         print(f"{name:<{width}}  {task.description}")
 

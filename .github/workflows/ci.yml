@@ -1,5 +1,10 @@
 name: CI
 
+# Every check job runs ONE group from tools/dev.py (`ci-<job name>`), with the same uv command a
+# local run uses, so the check list exists once and `python tools/dev.py preflight` runs it all
+# locally when Actions cannot. test/tools/test_ci_uses_dev_tasks.py fails if a job runs a check
+# any other way. uv is pinned to one version in every job: the version the lock is written with.
+
 on:
   push:
     branches: [main]
@@ -51,6 +56,7 @@ jobs:
             echo "::warning::CI selector failed. Running all CI checks."
           fi
 
+  # Ruff lint and format, the doc index, the MCP catalog budget and the frontend contracts.
   lint:
     needs: changes
     if: needs.changes.outputs.data_refresh_only != 'true'
@@ -60,18 +66,8 @@ jobs:
       - uses: astral-sh/setup-uv@v3
         with:
           enable-cache: true
-      - run: uv sync --frozen --group dev
-      - run: uv run ruff check .
-      - run: uv run ruff format --check .
-      - run: uv run python tools/build_doc_index.py --check
-      - run: uv run python tools/check_mcp_catalog.py
-      - name: Check live frontend migration contracts
-        run: |
-          uv run python tools/migration/extract_url_contract.py --check
-          uv run python tools/migration/extract_class_contract.py --check
-          uv run python tools/migration/scan_framework_coupling.py --check-markup
-          uv run python tools/migration/build_frontend_contract.py --check
-          uv run python tools/migration/check_api_parity.py
+          version: "0.11.16"
+      - run: uv run --locked --group dev --extra pipeline --extra api --extra mcp python tools/dev.py ci-lint
 
   # Markdown links: relative file links and #anchors in tracked .md files, offline
   # (lychee.toml). External URLs are never fetched here; source reachability is
@@ -95,7 +91,8 @@ jobs:
   # This job proves all three stay in sync: the lock is current with pyproject,
   # AND requirements.txt is a faithful export of the lock. A forgotten re-lock or
   # a hand-edited requirements.txt fails the PR instead of silently shipping the
-  # deployed app on different versions than CI tested.
+  # deployed app on different versions than CI tested. The uv pin keeps the
+  # `uv export` output byte-stable for the comparison.
   deps:
     needs: changes
     if: needs.changes.outputs.data_refresh_only != 'true' && needs.changes.outputs.dependency_inputs_changed != 'false'
@@ -105,18 +102,12 @@ jobs:
       - uses: astral-sh/setup-uv@v3
         with:
           enable-cache: true
-          version: "0.11.16"   # pin: keeps `uv export` output byte-stable for the diff guard
-      - name: uv.lock is in sync with pyproject.toml
-        run: uv lock --check
-      - name: requirements.txt is a current export of uv.lock (app runtime only)
-        run: |
-          uv export --frozen --no-hashes --no-emit-project --no-default-groups -o requirements.txt
-          git diff --exit-code -- requirements.txt
+          version: "0.11.16"
+      - run: uv run --locked --group dev --extra pipeline --extra api --extra mcp python tools/dev.py ci-deps
 
-  # Streamlit logic firewall: the UI/data-access layer must read registered
-  # views only — no raw parquet/CSV reads, joins, or rollups (a sanctioned
-  # render-time aggregation is exempted inline with `# logic_firewall:
-  # display_only`). The checker is pure-stdlib AST, so a core sync is enough.
+  # Streamlit logic firewall (the UI/data-access layer reads registered views
+  # only), the private-IP leak guard and the tracked-import guard. The last two
+  # also run in the versioned .githooks/pre-push hook.
   firewall:
     needs: changes
     if: needs.changes.outputs.data_refresh_only != 'true'
@@ -126,16 +117,8 @@ jobs:
       - uses: astral-sh/setup-uv@v3
         with:
           enable-cache: true
-      - run: uv sync --frozen
-      - run: uv run python tools/check_streamlit_logic_firewall.py
-      # Leak guard: block private siting IP / secrets from the public repo. Same
-      # script as the versioned .githooks/pre-push hook. See tools/check_no_private_ip.py.
-      - run: uv run python tools/check_no_private_ip.py
-      # Tracked-import guard: block a tracked file from importing a module git doesn't
-      # track — the 2026-08-07 CI break (a public test importing a gitignored private
-      # module) was exactly this, undetected until collection died on a clean checkout.
-      # Same script as the versioned .githooks/pre-push hook. See tools/check_no_untracked_imports.py.
-      - run: uv run python tools/check_no_untracked_imports.py
+          version: "0.11.16"
+      - run: uv run --locked --group dev --extra pipeline --extra api --extra mcp python tools/dev.py ci-firewall
 
   # Secret scan (gitleaks): full-history scan with the repo config
   # (.gitleaks.toml allowlists + .gitleaksignore grandfathered fingerprints —
@@ -153,6 +136,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  # basedpyright, scoped in pyproject.toml; fails on any NEW type error.
   typecheck:
     needs: changes
     if: needs.changes.outputs.data_refresh_only != 'true' && needs.changes.outputs.docs_only != 'true'
@@ -162,14 +146,12 @@ jobs:
       - uses: astral-sh/setup-uv@v3
         with:
           enable-cache: true
-      # basedpyright resolves third-party imports from .venv (see the venv keys
-      # in [tool.basedpyright]). The app runtime (duckdb/streamlit/…) is core; the
-      # dev group adds basedpyright and the pipeline extra adds polars/requests/…,
-      # so every in-scope import resolves. Scope + rules live in pyproject.toml.
-      - run: uv sync --frozen --extra pipeline --extra api --group dev
-      # Scoped to services/ + pure-logic modules; fails on any NEW type error.
-      - run: uv run basedpyright
+          version: "0.11.16"
+      - run: uv run --locked --group dev --extra pipeline --extra api --extra mcp python tools/dev.py ci-typecheck
 
+  # The dev profile imports (no silent capability skips), the expected-failure
+  # ledger (test/expected_failures.yaml), then the fast pytest lane under the
+  # coverage backslide floor. Marker and floor rationale: tools/dev.py.
   test:
     needs: changes
     if: needs.changes.outputs.data_refresh_only != 'true' && needs.changes.outputs.docs_only != 'true'
@@ -179,38 +161,10 @@ jobs:
       - uses: astral-sh/setup-uv@v3
         with:
           enable-cache: true
-      # API and MCP are explicit so their module-level import guards cannot
-      # silently turn missing capability tests into a green CI run.
-      - run: uv sync --frozen --extra pipeline --extra api --extra mcp --group dev
-      - name: Assert required test capabilities are importable
-        run: uv run python -c "import fastapi, jedi, mcp, sqlglot"
-      # Expected-failure ledger (test/expected_failures.yaml): environment-dependent
-      # failures only — schema-validated here so an entry without a reason/evidence/
-      # resolution fails the PR. Applied entries are printed by test/conftest.py in
-      # the pytest terminal summary; a ledgered test that passes shows as STALE.
-      - run: uv run python tools/check_expected_failures.py
-      # Skip markers that can't run in the default lane:
-      #   integration / bronze — need committed pipeline output beyond gold.
-      #   sql — runs in its own `sql-contracts` job below (against committed gold).
-      #   sources — external network. Source-URL health runs on a schedule via
-      #     .github/workflows/nightly.yml (pdf_endpoint_check.py), not here.
-      #   layers — the siting layer cache is intentionally unavailable in the public job.
-      #   slow / crosshair — run in the explicit `slow-contracts` job below.
-      # Coverage is a BACKSLIDE RATCHET, not a target. The floor sits just under the
-      # measured figure (40% at time of writing) so ordinary churn doesn't flap the build,
-      # while a change that deletes or bypasses a meaningful chunk of tested code fails the
-      # PR. What counts as "covered" is pinned in [tool.coverage.run] in pyproject.toml —
-      # an explicit list of shipped trees, NOT ".", so a 0%-covered sandbox script can never
-      # dilute the number and mask a real regression in shipped code.
-      #
-      # Coverage here is deliberately uneven by layer: the serving/core layer is well covered
-      # (api ~92%, dail_tracker_core ~82%, services ~74%), the ingest layer is thin
-      # (extractors ~32%, iris ~28%). RAISE the floor when a tree genuinely improves; never
-      # lower it to turn a red build green.
-      - run: >-
-          uv run pytest -m "not integration and not sql and not sources and not bronze and not layers and not slow and not crosshair" -v
-          --cov --cov-report=term-missing:skip-covered --cov-fail-under=38
+          version: "0.11.16"
+      - run: uv run --locked --group dev --extra pipeline --extra api --extra mcp python tools/dev.py ci-test
 
+  # Timing, stress and symbolic-execution contracts outside the fast lane.
   slow-contracts:
     needs: changes
     if: needs.changes.outputs.data_refresh_only != 'true' && needs.changes.outputs.docs_only != 'true'
@@ -220,9 +174,8 @@ jobs:
       - uses: astral-sh/setup-uv@v3
         with:
           enable-cache: true
-      - run: uv sync --frozen --extra pipeline --extra api --extra mcp --group dev
-      - name: Run timing, stress, and symbolic-execution contracts outside the fast lane
-        run: uv run pytest -m "slow or crosshair" -q
+          version: "0.11.16"
+      - run: uv run --locked --group dev --extra pipeline --extra api --extra mcp python tools/dev.py ci-slow-contracts
 
   # Build what users actually install, run it away from the source checkout,
   # and boot the API image. Source-tree tests cannot catch missing wheel or
@@ -236,6 +189,7 @@ jobs:
       - uses: astral-sh/setup-uv@v3
         with:
           enable-cache: true
+          version: "0.11.16"
       - run: uv sync --frozen --extra pipeline --extra api --extra mcp --group dev
       - name: Build and install the wheel artifact
         run: |
@@ -280,11 +234,13 @@ jobs:
           docker logs "$container_id"
           exit 1
 
-  # SQL view contract suite (~80 tests): executes every registered view against
-  # the committed gold parquet under data/gold/ (un-gitignored), so it gates PRs
-  # without a pipeline build. DAIL_INTEGRATION_TESTS=1 points the view loader at
-  # the real committed data instead of the small CI fixtures. A column rename or
-  # cast break in any view now fails CI instead of shipping a silently-empty page.
+  # The committed-gold guards (rows/columns vs data/_meta/output_baseline.json,
+  # content vs gold_quality_baseline.json, extraction match-rates vs
+  # extraction_quality_baseline.json), then the SQL view contract suite against
+  # the committed gold parquet. The sql-contracts task fails first if the gold
+  # is missing, so the suite cannot skip its way to green, and sets
+  # DAIL_INTEGRATION_TESTS=1 itself. A column rename or cast break in any view
+  # fails CI instead of shipping a silently-empty page.
   sql-contracts:
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
@@ -294,33 +250,5 @@ jobs:
       - uses: astral-sh/setup-uv@v3
         with:
           enable-cache: true
-      - run: uv sync --frozen --extra pipeline --extra mcp --group dev
-      # Guard against a silent all-skip pass: if the committed gold is ever
-      # re-gitignored, the contract tests would skip and the job would go falsely
-      # green. Fail loudly instead.
-      - name: Assert committed gold is present
-        run: test -f data/gold/parquet/current_dail_vote_history.parquet
-      # Completeness guard: the committed gold must not have silently lost rows or
-      # columns vs data/_meta/output_baseline.json. Catches a PDF/layout/schema drift
-      # that parsed clean but shipped partial data. An intended change re-baselines via
-      # `python tools/check_output_regressions.py --update-baseline` (commit the JSON).
-      - name: Gold completeness guard (no silent row/column regression)
-        run: uv run python tools/check_output_regressions.py --strict
-      # Content guard: rows+columns can be intact while the DATA rots — a column going
-      # all-null, duplicate rows multiplying, mojibake/sentinels leaking in. Flags only a
-      # REGRESSION vs data/_meta/gold_quality_baseline.json (accepts today's known quirks,
-      # catches tomorrow's drift). Re-baseline an intended change via
-      # `python tools/check_gold_quality.py --update-baseline` (commit the JSON).
-      - name: Gold content-quality guard (no silent content drift)
-        run: uv run python tools/check_gold_quality.py --strict
-      # Match-rate guard: rows+columns+content can all look sane while a source's PDF/HTML
-      # layout drift silently degrades the extracted FIELDS — the parser keeps running and
-      # keeps producing the same row count, but the matched-vs-total ratios collapse. Compares
-      # the ratios extractors publish to data/_meta/*_coverage.json against
-      # data/_meta/extraction_quality_baseline.json. Re-baseline an intended change via
-      # `python tools/check_extraction_quality.py --update-baseline` (commit the JSON).
-      - name: Extraction match-rate guard (no silent field degradation)
-        run: uv run python tools/check_extraction_quality.py --strict
-      - run: uv run pytest -m sql -q
-        env:
-          DAIL_INTEGRATION_TESTS: "1"
+          version: "0.11.16"
+      - run: uv run --locked --group dev --extra pipeline --extra api --extra mcp python tools/dev.py ci-sql-contracts
