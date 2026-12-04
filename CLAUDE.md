@@ -65,7 +65,7 @@ Reach for the cheap path **first**; escalate to reading files only when it genui
 |---|---|---|
 | columns / rows / grain / freshness of dataset X? | `describe_dataset("X")` | Reading a parquet or `fact_cards.json` |
 | which dataset / view / doc covers topic T? | `search_project("T")` | repo-wide `Grep` |
-| where is function/class F defined? | `code_outline(path)` → `Read(offset=,limit=)` that span | Reading the whole file |
+| where is function/class F defined? | `code_outline(path)` → `Read(offset=,limit=)` that span; for the private tree, worktrees or TS/TSX, `python tools/outline.py <path> [--grep F]` | Reading the whole file |
 | what does this >1,500-line file do? | its `# ── SECTION MAP ──` header (`limit:60`) | Reading the whole file |
 | will renaming/reordering a SQL view break things? | `view_deps` | grepping `sql_views/` |
 | will renaming a **column** break views? | `column_deps(view, col)` — sqlglot lineage; `mode:'regex'` hits need a read | grepping `sql_views/` |
@@ -79,6 +79,7 @@ Reach for the cheap path **first**; escalate to reading files only when it genui
 | understand a whole module / cross-cutting behaviour | Read the file if it fits, else one scoped `Explore` subagent | iterating small scoped tools |
 | a sweep across many files | one scoped `Explore` subagent: the project's Haiku copy, dumps stay in its context | many main-thread Reads, or a general-purpose agent on the main model |
 | a well-briefed build (files+constraints+check known) | a lean implementation subagent; brief must name files, change, acceptance check | building in a long main thread |
+| brief agents on one change (review, verify, fan-out) | `python tools/code_packet.py --repo <checkout> --base origin/main --out <file>` once; every brief points at the packet | each agent re-reading the same modules |
 | find files by name or pattern? | `Glob` **with a `path`** (for private files, a path inside `planning/product`) | Glob with no path: it walks ignored trees and timed out 19 times of 19 (transcript audit, 31 days to 2026-11-20) |
 
 **Escalate explicitly:** after 2–3 scoped calls without an answer, say the cheap path can't answer and Read the specific span. Don't tool-fragment a small file — if it fits in one bounded Read, read it.

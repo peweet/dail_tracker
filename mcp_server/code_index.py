@@ -389,6 +389,17 @@ def _concise_defs(defs: list[dict]) -> list[str]:
     return out
 
 
+def outline_source(py: Path) -> list[str]:
+    """``kind qualified.name start-end`` lines for any .py file on disk.
+
+    No repository, Git-tracking or scan-policy check: outline() refuses untracked files
+    and the private tree, so tools/outline.py calls this to work in worktrees and in
+    planning/product. Raises SyntaxError/UnicodeDecodeError like ast.parse.
+    """
+    tree, _ = _parse(py)
+    return _concise_defs(_outline_tree(tree))
+
+
 def _definition_count(defs: list[dict]) -> int:
     total = 0
     for entry in defs:
