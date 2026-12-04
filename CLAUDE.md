@@ -76,8 +76,8 @@ Reach for the cheap path **first**; escalate to reading files only when it genui
 | can I sum these money columns? | never-sum grain rule (above) | assuming |
 | which doc covers X? | `doc/INDEX.md` | grepping `doc/` |
 | is this LIVE or experimental? | `doc/SANDBOX_MAP.md` | inferring from the path |
-| understand a whole module / cross-cutting behaviour | Read the file if it fits, else use a scoped exploration subagent | iterating small scoped tools |
-| a sweep across many files | one scoped exploration subagent (dumps stay in its context) | many main-thread Reads |
+| understand a whole module / cross-cutting behaviour | Read the file if it fits, else one scoped `Explore` subagent | iterating small scoped tools |
+| a sweep across many files | one scoped `Explore` subagent: the project's Haiku copy, dumps stay in its context | many main-thread Reads, or a general-purpose agent on the main model |
 | a well-briefed build (files+constraints+check known) | a lean implementation subagent; brief must name files, change, acceptance check | building in a long main thread |
 | find files by name or pattern? | `Glob` **with a `path`** (for private files, a path inside `planning/product`) | Glob with no path: it walks ignored trees and timed out 19 times of 19 (transcript audit, 31 days to 2026-11-20) |
 
