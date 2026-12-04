@@ -45,12 +45,12 @@ with contextlib.suppress(Exception):
     sys.stdout.reconfigure(encoding="utf-8")
 
 import config  # noqa: E402
-from services.http_engine import new_session  # noqa: E402
+from services.http_engine import BOT_UA, new_session  # noqa: E402
 from services.parquet_io import save_parquet  # noqa: E402
 
 CKAN_BASE = "https://opendata.cro.ie"
 PACKAGE_ID = "financial-statements"
-USER_AGENT = "dail-tracker-bot/0.1 (+https://github.com/peweet/dail_tracker; mailto:p.glynn18@gmail.com)"
+USER_AGENT = BOT_UA
 
 BRONZE_DIR = config.BRONZE_DIR / "cro"
 SILVER_OUT = config.SILVER_DIR / "cro" / "financial_statements.parquet"

@@ -40,13 +40,13 @@ import orjson
 import requests
 
 from paths import PROJECT_ROOT
-from services.http_engine import fetch_json, new_session
+from services.http_engine import CONTACT, fetch_json, new_session
 
 SPARQL_URL = "https://query.wikidata.org/sparql"
 COMMONS_API = "https://commons.wikimedia.org/w/api.php"
 
 HEADERS = {
-    "User-Agent": "DailTracker/0.1 (civic transparency research; contact p.glynn18@gmail.com)",
+    "User-Agent": f"DailTracker/0.1 (civic transparency research; {CONTACT})",
     "Accept": "application/sparql-results+json",
 }
 _SESSION = new_session(headers={"User-Agent": HEADERS["User-Agent"]})

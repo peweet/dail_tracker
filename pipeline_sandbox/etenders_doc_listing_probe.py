@@ -54,7 +54,7 @@ with contextlib.suppress(Exception):
     sys.stdout.reconfigure(encoding="utf-8")
 
 from paths import runtime_path  # noqa: E402
-from services.http_engine import fetch_text, polite_headers  # noqa: E402
+from services.http_engine import contact_headers, fetch_text, polite_headers  # noqa: E402
 from services.logging_setup import setup_standalone_logging  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -62,8 +62,9 @@ logger = logging.getLogger(__name__)
 BASE = "https://www.etenders.gov.ie"
 NOTICES_PARQUET = ROOT / "data/gold/parquet/procurement_notices.parquet"
 # Browser UA clears WAFs that 403 bot UAs (same reasoning as the OGP CSV fetch);
-# the From header keeps the operator contactable, which a bare browser UA is not.
-HEADERS = polite_headers(browser=True, extra={"From": "p.glynn18@gmail.com", "Referer": BASE})
+# the From header (DAIL_CONTACT_EMAIL) keeps the operator contactable, which a bare
+# browser UA is not.
+HEADERS = polite_headers(browser=True, extra={**contact_headers(), "Referer": BASE})
 
 DOC_ANCHOR = re.compile(r"downloadDocForAnonymous\('(\d+)'\)\">([^<]+)</a>")
 ROW = re.compile(r"<tr>(.*?)</tr>", re.S)
@@ -72,8 +73,16 @@ TAGS = re.compile(r"<[^>]+>")
 PAGE_LINK = re.compile(r"d-5419-p=(\d+)")
 
 MANIFEST_FIELDS = [
-    "tender_id", "year", "award_status", "http_status", "resolves", "page_kind",
-    "n_docs", "n_pages", "doc_exts", "note",
+    "tender_id",
+    "year",
+    "award_status",
+    "http_status",
+    "resolves",
+    "page_kind",
+    "n_docs",
+    "n_pages",
+    "doc_exts",
+    "note",
 ]
 DOC_FIELDS = ["tender_id", "document_id", "filename", "title", "lang"]
 
@@ -122,12 +131,14 @@ def parse_listing(page_html: str) -> tuple[list[dict], set[int]]:
         if not anchor:
             continue
         tds = TD.findall(tr)
-        docs.append({
-            "document_id": anchor.group(1),
-            "filename": _strip(anchor.group(2)),
-            "title": _strip(tds[1]) if len(tds) > 1 else "",
-            "lang": _strip(tds[4]) if len(tds) > 4 else "",
-        })
+        docs.append(
+            {
+                "document_id": anchor.group(1),
+                "filename": _strip(anchor.group(2)),
+                "title": _strip(tds[1]) if len(tds) > 1 else "",
+                "lang": _strip(tds[4]) if len(tds) > 4 else "",
+            }
+        )
     return docs, {int(p) for p in PAGE_LINK.findall(page_html)}
 
 
@@ -147,8 +158,16 @@ def probe_one(tender_id: str, delay: float, budget: list[int], diag: Path) -> tu
     request counter shared across the run — the hard cap lives there, not here."""
     # resolves is written 0/1, not True/False: CSV round-trips of Python bools are
     # dialect-dependent and the summary step must be able to sum the column.
-    rec = {"tender_id": tender_id, "http_status": "", "resolves": 0,
-           "page_kind": "", "n_docs": 0, "n_pages": 0, "doc_exts": "", "note": ""}
+    rec = {
+        "tender_id": tender_id,
+        "http_status": "",
+        "resolves": 0,
+        "page_kind": "",
+        "n_docs": 0,
+        "n_pages": 0,
+        "doc_exts": "",
+        "note": "",
+    }
     all_docs: list[dict] = []
     seen_ids: set[str] = set()
     page_no, known_pages = 1, {1}
@@ -157,8 +176,9 @@ def probe_one(tender_id: str, delay: float, budget: list[int], diag: Path) -> tu
     # let the no-fresh-rows check stop us on a repeat.
     try_next = False
     while (page_no in known_pages or try_next) and budget[0] > 0:
-        url = (f"{BASE}/epps/cft/listContractDocuments.do?resourceId={tender_id}"
-               + (f"&d-5419-p={page_no}" if page_no > 1 else ""))
+        url = f"{BASE}/epps/cft/listContractDocuments.do?resourceId={tender_id}" + (
+            f"&d-5419-p={page_no}" if page_no > 1 else ""
+        )
         budget[0] -= 1
         time.sleep(delay)
         try:
@@ -218,8 +238,11 @@ def summarize(manifest: Path, out: Path) -> dict:
     docs_of_resolved = resolved.get_column("n_docs")
     by_year = (
         df.group_by("year")
-        .agg(pl.len().alias("n"), pl.col("resolves").sum().alias("resolved"),
-             pl.col("n_docs").filter(pl.col("resolves") == 1).mean().alias("mean_docs"))
+        .agg(
+            pl.len().alias("n"),
+            pl.col("resolves").sum().alias("resolved"),
+            pl.col("n_docs").filter(pl.col("resolves") == 1).mean().alias("mean_docs"),
+        )
         .sort("year")
     )
     by_status = (
@@ -243,7 +266,9 @@ def summarize(manifest: Path, out: Path) -> dict:
             "p90": int(docs_of_resolved.quantile(0.9) or 0),
             "max": int(docs_of_resolved.max() or 0),
             "zero_docs": int((docs_of_resolved == 0).sum()),
-        } if len(resolved) else {},
+        }
+        if len(resolved)
+        else {},
         "by_year": by_year.to_dicts(),
         "by_award_status": by_status.to_dicts(),
         "file_ext_tally": dict(ext_tally.most_common()),
@@ -268,8 +293,9 @@ def run(args: argparse.Namespace) -> int:
 
     budget = [args.max_requests]
     todo = [r for r in sample.iter_rows(named=True) if str(r["tender_id"]).strip() not in done]
-    logger.info("probing %d tenders serially @ %.1fs spacing (request cap %d) -> %s",
-                len(todo), args.delay, budget[0], out)
+    logger.info(
+        "probing %d tenders serially @ %.1fs spacing (request cap %d) -> %s", len(todo), args.delay, budget[0], out
+    )
     for i, row in enumerate(todo, 1):
         tid = str(row["tender_id"]).strip()
         if budget[0] <= 0:
@@ -284,13 +310,25 @@ def run(args: argparse.Namespace) -> int:
             _append(documents, DOC_FIELDS, docs)
         _append(manifest, MANIFEST_FIELDS, [rec])
         if i % 20 == 0 or i == len(todo):
-            logger.info("[%d/%d] last=%s resolves=%s docs=%d (requests left %d)",
-                        i, len(todo), tid, rec["resolves"], rec["n_docs"], budget[0])
+            logger.info(
+                "[%d/%d] last=%s resolves=%s docs=%d (requests left %d)",
+                i,
+                len(todo),
+                tid,
+                rec["resolves"],
+                rec["n_docs"],
+                budget[0],
+            )
 
     summary = summarize(manifest, out)
-    logger.info("SUMMARY: %d sampled, %d resolved (%.1f%%); docs/resolved-tender %s; kinds %s",
-                summary["sampled"], summary["resolved"], summary["resolved_pct"],
-                summary.get("docs_per_resolved_tender"), summary["page_kind_tally"])
+    logger.info(
+        "SUMMARY: %d sampled, %d resolved (%.1f%%); docs/resolved-tender %s; kinds %s",
+        summary["sampled"],
+        summary["resolved"],
+        summary["resolved_pct"],
+        summary.get("docs_per_resolved_tender"),
+        summary["page_kind_tally"],
+    )
     return 0
 
 

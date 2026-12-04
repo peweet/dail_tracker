@@ -23,7 +23,7 @@ import fitz  # PyMuPDF
 import requests
 from bs4 import BeautifulSoup
 
-UA = "dail-tracker-bot/0.1 (+https://github.com/peweet/dail_tracker; mailto:p.glynn18@gmail.com)"
+UA = "dail-tracker-bot/0.1 (+https://github.com/peweet/dail_tracker)"
 INDEX = "https://www.oireachtas.ie/en/publications/?topic%5B%5D=register-of-members-interests&resultsPerPage=200"
 PDF_DIR = Path(__file__).parent / "_pdfs_census"
 
@@ -111,8 +111,8 @@ def main() -> None:
         rows.append(rec)
         print(
             f"  {rec['house']:<6} {rec['interest_year']}  "
-            f"{rec.get('pages','?'):>4}pp  {rec.get('chars_per_page','?'):>6} c/pg  "
-            f"{rec.get('size_kb','?'):>6}kb  {rec.get('verdict','?')}"
+            f"{rec.get('pages', '?'):>4}pp  {rec.get('chars_per_page', '?'):>6} c/pg  "
+            f"{rec.get('size_kb', '?'):>6}kb  {rec.get('verdict', '?')}"
         )
     PDF_DIR.mkdir(parents=True, exist_ok=True)
     (PDF_DIR / "textlayer_census.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")

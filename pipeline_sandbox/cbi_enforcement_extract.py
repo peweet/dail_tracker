@@ -44,13 +44,14 @@ import fitz  # PyMuPDF
 import polars as pl
 import requests
 
+from services.http_engine import polite_headers
 from services.logging_setup import setup_standalone_logging
 from services.parquet_io import save_parquet
 
 log = logging.getLogger(__name__)
 
 HUB_URL = "https://www.centralbank.ie/news-media/legal-notices/enforcement-actions"
-HEADERS = {"User-Agent": "Mozilla/5.0 (dail-tracker civic-data ingestion; contact p.glynn18@gmail.com)"}
+HEADERS = polite_headers()
 OUT_DIR = Path("data/sandbox/enrichment")
 PDF_CACHE = Path("C:/tmp/cbi_enforcement_pdfs")
 

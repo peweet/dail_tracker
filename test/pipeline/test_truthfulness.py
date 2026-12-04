@@ -139,7 +139,8 @@ def test_dail_divisions_match_official_api(con):
     fixed settled sitting day. SKIPS (never fails) when the API is unreachable, so
     CI stays green offline — it's a confidence check, not a gate."""
     requests = pytest.importorskip("requests")
-    ua = "dail-tracker-bot/0.1 (+https://github.com/peweet/dail_tracker; mailto:p.glynn18@gmail.com)"
+    from services.http_engine import BOT_UA as ua
+
     try:
         resp = requests.get(
             "https://api.oireachtas.ie/v1/divisions",

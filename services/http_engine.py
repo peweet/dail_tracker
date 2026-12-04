@@ -358,7 +358,25 @@ def fetch_all(urls: list[str], max_workers: int = 5) -> tuple[list[dict], int, i
 # Honest-contact research UA (the default): most publishers serve it fine and
 # it identifies the project. browser=True is the escape hatch for WAFs that
 # block anything non-browser (Sligo) — prefer the honest UA where it works.
-RESEARCH_UA = "Mozilla/5.0 (dail-tracker research; contact: p.glynn18@gmail.com)"
+# The contact address is the operator's to give, so it is read from the environment and
+# never written in this public file: set DAIL_CONTACT_EMAIL where the pipeline runs to send
+# it. Unset, each UA names the repository instead and contact_headers() adds no header.
+PROJECT_URL = "https://github.com/peweet/dail_tracker"
+CONTACT_EMAIL = os.environ.get("DAIL_CONTACT_EMAIL", "").strip()
+
+
+def user_agents(email: str) -> tuple[str, str, str]:
+    """(contact, research UA, bot UA) naming ``email``, or the repository when it is empty."""
+    if not email:
+        contact = f"+{PROJECT_URL}"
+        return contact, f"Mozilla/5.0 (dail-tracker research; {contact})", f"dail-tracker-bot/0.1 ({contact})"
+    contact = f"contact: {email}"
+    bot = f"dail-tracker-bot/0.1 (+{PROJECT_URL}; mailto:{email})"
+    return contact, f"Mozilla/5.0 (dail-tracker research; {contact})", bot
+
+
+# CONTACT goes inside a hand-built UA (wiki_data); BOT_UA is the pollers' shared UA.
+CONTACT, RESEARCH_UA, BOT_UA = user_agents(CONTACT_EMAIL)
 BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
 )
@@ -378,6 +396,13 @@ def polite_headers(*, browser: bool = False, extra: dict[str, str] | None = None
     if extra:
         headers.update(extra)
     return headers
+
+
+def contact_headers(name: str = "") -> dict[str, str]:
+    """A From header with the operator's address, or no header when DAIL_CONTACT_EMAIL is unset."""
+    if not CONTACT_EMAIL:
+        return {}
+    return {"From": f"{name} <{CONTACT_EMAIL}>" if name else CONTACT_EMAIL}
 
 
 def post_bytes(

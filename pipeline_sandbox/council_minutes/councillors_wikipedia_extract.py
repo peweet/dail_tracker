@@ -5,6 +5,7 @@ section, and parse its table(s) into rows: (local_authority, lea, name, party, s
 (the LEA cell spans its group). Best-effort: councils that don't parse are recorded with 0 rows
 (honest), not faked. Output councillors_roster.csv + coverage stats. NOT gold.
 """
+
 from __future__ import annotations
 
 import csv
@@ -17,7 +18,7 @@ from bs4 import BeautifulSoup
 
 HERE = Path(__file__).resolve().parent
 API = "https://en.wikipedia.org/w/api.php"
-H = {"User-Agent": "dail-tracker-scoping/1.0 (research; councillor roster; contact p.glynn18@gmail.com)"}
+H = {"User-Agent": "dail-tracker-scoping/1.0 (research; councillor roster; +https://github.com/peweet/dail_tracker)"}
 
 
 def api_json(params, tries=4):
@@ -30,33 +31,63 @@ def api_json(params, tries=4):
             time.sleep(2 * (a + 1))
     return {}
 
+
 # Wikipedia article title per LA (en-dash where Wikipedia uses it).
 ARTICLES = {
-    "Carlow": "Carlow County Council", "Cavan": "Cavan County Council",
-    "Clare": "Clare County Council", "Cork City": "Cork City Council",
-    "Cork County": "Cork County Council", "Donegal": "Donegal County Council",
-    "Dublin City": "Dublin City Council", "Dún Laoghaire-Rathdown": "Dún Laoghaire–Rathdown County Council",
-    "Fingal": "Fingal County Council", "Galway City": "Galway City Council",
-    "Galway County": "Galway County Council", "Kerry": "Kerry County Council",
-    "Kildare": "Kildare County Council", "Kilkenny": "Kilkenny County Council",
-    "Laois": "Laois County Council", "Leitrim": "Leitrim County Council",
-    "Limerick": "Limerick City and County Council", "Longford": "Longford County Council",
-    "Louth": "Louth County Council", "Mayo": "Mayo County Council",
-    "Meath": "Meath County Council", "Monaghan": "Monaghan County Council",
-    "Offaly": "Offaly County Council", "Roscommon": "Roscommon County Council",
-    "Sligo": "Sligo County Council", "South Dublin": "South Dublin County Council",
-    "Tipperary": "Tipperary County Council", "Waterford": "Waterford City and County Council",
-    "Westmeath": "Westmeath County Council", "Wexford": "Wexford County Council",
+    "Carlow": "Carlow County Council",
+    "Cavan": "Cavan County Council",
+    "Clare": "Clare County Council",
+    "Cork City": "Cork City Council",
+    "Cork County": "Cork County Council",
+    "Donegal": "Donegal County Council",
+    "Dublin City": "Dublin City Council",
+    "Dún Laoghaire-Rathdown": "Dún Laoghaire–Rathdown County Council",
+    "Fingal": "Fingal County Council",
+    "Galway City": "Galway City Council",
+    "Galway County": "Galway County Council",
+    "Kerry": "Kerry County Council",
+    "Kildare": "Kildare County Council",
+    "Kilkenny": "Kilkenny County Council",
+    "Laois": "Laois County Council",
+    "Leitrim": "Leitrim County Council",
+    "Limerick": "Limerick City and County Council",
+    "Longford": "Longford County Council",
+    "Louth": "Louth County Council",
+    "Mayo": "Mayo County Council",
+    "Meath": "Meath County Council",
+    "Monaghan": "Monaghan County Council",
+    "Offaly": "Offaly County Council",
+    "Roscommon": "Roscommon County Council",
+    "Sligo": "Sligo County Council",
+    "South Dublin": "South Dublin County Council",
+    "Tipperary": "Tipperary County Council",
+    "Waterford": "Waterford City and County Council",
+    "Westmeath": "Westmeath County Council",
+    "Wexford": "Wexford County Council",
     "Wicklow": "Wicklow County Council",
 }
 
-PARTY_HINTS = ("fianna", "fine gael", "sinn", "labour", "social democrat", "green",
-               "people before profit", "solidarity", "independent", "aontú", "ind ")
+PARTY_HINTS = (
+    "fianna",
+    "fine gael",
+    "sinn",
+    "labour",
+    "social democrat",
+    "green",
+    "people before profit",
+    "solidarity",
+    "independent",
+    "aontú",
+    "ind ",
+)
 
 
 def section_index(title: str) -> str | None:
-    secs = api_json({"action": "parse", "page": title, "prop": "sections",
-                     "format": "json", "redirects": 1}).get("parse", {}).get("sections", [])
+    secs = (
+        api_json({"action": "parse", "page": title, "prop": "sections", "format": "json", "redirects": 1})
+        .get("parse", {})
+        .get("sections", [])
+    )
     # prefer "Councillors by electoral area", else a "Councillors" section
     for want in ("councillors by electoral area", "members by", "councillors by local"):
         for s in secs:
@@ -76,6 +107,7 @@ def expand_table(tbl) -> list[list[str]]:
     for tr in rows:
         cells = tr.find_all(["td", "th"])
         out, ci = [], 0
+
         # place carried-down rowspans first
         def fill_pending():
             nonlocal ci
@@ -87,6 +119,7 @@ def expand_table(tbl) -> list[list[str]]:
                 else:
                     pending[ci] = (text, rem - 1)
                 ci += 1
+
         for c in cells:
             fill_pending()
             txt = c.get_text(" ", strip=True)
@@ -135,14 +168,24 @@ def parse_council(la: str, title: str) -> list[dict]:
             else:
                 # heuristic: find a party-looking cell + a name-looking cell
                 pty = next((c for c in row if is_party(c)), "")
-                nm = next((c for c in row if " " in c and not is_party(c)
-                           and not re.search(r"electoral|area|party|member|total", c, re.I)
-                           and len(c) < 40 and re.match(r"[A-ZÁÉÍÓÚ]", c)), "")
+                nm = next(
+                    (
+                        c
+                        for c in row
+                        if " " in c
+                        and not is_party(c)
+                        and not re.search(r"electoral|area|party|member|total", c, re.I)
+                        and len(c) < 40
+                        and re.match(r"[A-ZÁÉÍÓÚ]", c)
+                    ),
+                    "",
+                )
                 lea = row[0].strip()
             nm = re.sub(r"\[[a-z]\]", "", nm).strip()  # drop footnote markers
             if nm and " " in nm and not is_party(nm) and len(nm) < 40:
-                out.append({"local_authority": la, "lea": lea, "name": nm,
-                            "party": pty, "status": "sitting", "source": title})
+                out.append(
+                    {"local_authority": la, "lea": lea, "name": nm, "party": pty, "status": "sitting", "source": title}
+                )
     # dedupe by (name) keeping first
     seen, uniq = set(), []
     for r in out:

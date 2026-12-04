@@ -38,7 +38,7 @@ from members.member_interests import (
 )
 from shared import normalise_join_key
 
-UA = "dail-tracker-bot/0.1 (+https://github.com/peweet/dail_tracker; mailto:p.glynn18@gmail.com)"
+UA = "dail-tracker-bot/0.1 (+https://github.com/peweet/dail_tracker)"
 INDEX = "https://www.oireachtas.ie/en/publications/?topic%5B%5D=register-of-members-interests&resultsPerPage=100"
 PDF_DIR = Path(__file__).parent / "_pdfs"
 WIDE_ROSTER = Path(__file__).parent / "_out" / "member_roster_wide.parquet"
@@ -104,7 +104,13 @@ def score(year: int, pdf: Path, keys: set[str]) -> dict:
     members = parse_members(grouped, MEMBER_NAME_PATTERN)
     parsed = len(members)
     if parsed == 0:
-        return {"year": year, "parsed": 0, "matched": 0, "match_rate": 0.0, "verdict": "EMPTY (likely scanned/unparseable)"}
+        return {
+            "year": year,
+            "parsed": 0,
+            "matched": 0,
+            "match_rate": 0.0,
+            "verdict": "EMPTY (likely scanned/unparseable)",
+        }
     df = clean_interests(pl.DataFrame(members), year)
     df = normalise_join_key.normalise_df_td_name(df, "join_key")
     declarers = {k for k in df.get_column("join_key").to_list() if k}
@@ -112,9 +118,7 @@ def score(year: int, pdf: Path, keys: set[str]) -> dict:
     match_rate = matched / max(len(declarers), 1)
     # garbage signal: real registers run ~150-170 declarers; very low parsed OR
     # very low match rate => format the parser can't handle.
-    verdict = "clean" if (match_rate >= 0.9 and parsed >= 120) else (
-        "DEGRADED" if match_rate >= 0.6 else "GARBAGE"
-    )
+    verdict = "clean" if (match_rate >= 0.9 and parsed >= 120) else ("DEGRADED" if match_rate >= 0.6 else "GARBAGE")
     return {
         "year": year,
         "parsed": parsed,

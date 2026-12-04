@@ -48,13 +48,13 @@ import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from services.http_engine import fetch_text
+from services.http_engine import BOT_UA, fetch_text
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 _GOLD_PARQUET = _PROJECT_ROOT / "data" / "gold" / "parquet" / "lobbyist_persistence.parquet"
 
 ENDPOINT = "https://api.lobbying.ie/api/ExportReturns/Csv"
-USER_AGENT = "dail-tracker-bot/0.1 (+https://github.com/peweet/dail_tracker; mailto:p.glynn18@gmail.com)"
+USER_AGENT = BOT_UA
 # Connect short, read generous: the export server can take minutes to assemble.
 TIMEOUT = (10, 600)
 PAGE_SIZE = 50_000  # safe ceiling; a probe window holds far fewer returns

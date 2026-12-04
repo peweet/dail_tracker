@@ -49,7 +49,7 @@ from pdf_infra.pdf_fingerprint import (
     save_index,
     sha256_file,
 )
-from services.http_engine import fetch_text, new_session
+from services.http_engine import BOT_UA, fetch_text, new_session
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +61,7 @@ FINGERPRINT_FILENAME = ".pdf_fingerprints.json"
 # committed, so the flag is visible to a human / source-health, unlike the bronze dir).
 SUPERSESSION_LOG_PATH = DATA_DIR / "_meta" / "oireachtas_pdf_supersessions.json"
 
-USER_AGENT = "dail-tracker-bot/0.1 (+https://github.com/peweet/dail_tracker; mailto:p.glynn18@gmail.com)"
+USER_AGENT = BOT_UA
 INDEX_BASE = "https://www.oireachtas.ie/en/publications/?topic%5B%5D={slug}&resultsPerPage=50"
 
 # Selectors confirmed against all three topic pages — same CMS template

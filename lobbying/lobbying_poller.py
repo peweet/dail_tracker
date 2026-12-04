@@ -32,14 +32,14 @@ from datetime import date, datetime
 from pathlib import Path
 
 from config import BRONZE_DIR
-from services.http_engine import fetch_bytes
+from services.http_engine import BOT_UA, fetch_bytes
 
 # ── Operator-edited constants ───────────────────────────────────────────────
 ENDPOINT = "https://api.lobbying.ie/api/ExportReturns/Csv"
 NEXT_WAVE_DATE = date(2026, 5, 31)
 
 # ── Fixed configuration ─────────────────────────────────────────────────────
-USER_AGENT = "dail-tracker-bot/0.1 (+https://github.com/peweet/dail_tracker; mailto:p.glynn18@gmail.com)"
+USER_AGENT = BOT_UA
 DEST_FILE = BRONZE_DIR / "lobbying_csv_data" / "lobbying_ytd.csv"
 # Connect timeout is short (10s); read timeout is generous because the
 # server can take 1-3 min to assemble a year of data.

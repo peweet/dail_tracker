@@ -54,13 +54,13 @@ with contextlib.suppress(Exception):
 
 from config import BRONZE_DIR, DATA_DIR  # noqa: E402
 from extractors.legal_diary_extract import diary_date_from_lines  # noqa: E402
-from services.http_engine import new_session  # noqa: E402
+from services.http_engine import BOT_UA, new_session  # noqa: E402
 from services.logging_setup import setup_standalone_logging  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
 LANDING_URL = "https://legaldiary.courts.ie/"
-USER_AGENT = "dail-tracker-bot/0.1 (+https://github.com/peweet/dail_tracker; mailto:p.glynn18@gmail.com)"
+USER_AGENT = BOT_UA
 ARCHIVE_DIR = BRONZE_DIR / "legal_diary"
 INDEX_PATH = DATA_DIR / "_meta" / "legal_diary_archive_index.json"
 MIN_BYTES = 10_000

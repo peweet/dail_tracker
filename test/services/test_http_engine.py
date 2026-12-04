@@ -428,6 +428,56 @@ def test_polite_headers_browser_and_extra():
     assert h["Accept-Encoding"] == "gzip, deflate"
 
 
+def test_user_agents_name_the_repository_when_no_address_is_set():
+    import services.http_engine as he
+
+    assert he.user_agents("") == (
+        "+https://github.com/peweet/dail_tracker",
+        "Mozilla/5.0 (dail-tracker research; +https://github.com/peweet/dail_tracker)",
+        "dail-tracker-bot/0.1 (+https://github.com/peweet/dail_tracker)",
+    )
+
+
+def test_user_agents_carry_the_address_when_one_is_set():
+    import services.http_engine as he
+
+    assert he.user_agents("ops@example.org") == (
+        "contact: ops@example.org",
+        "Mozilla/5.0 (dail-tracker research; contact: ops@example.org)",
+        "dail-tracker-bot/0.1 (+https://github.com/peweet/dail_tracker; mailto:ops@example.org)",
+    )
+
+
+def test_contact_headers_follow_the_configured_address(monkeypatch):
+    import services.http_engine as he
+
+    monkeypatch.setattr(he, "CONTACT_EMAIL", "")
+    assert he.contact_headers("dail-tracker") == {}
+    monkeypatch.setattr(he, "CONTACT_EMAIL", "ops@example.org")
+    assert he.contact_headers("dail-tracker") == {"From": "dail-tracker <ops@example.org>"}
+    assert he.contact_headers() == {"From": "ops@example.org"}
+
+
+def test_contact_address_reaches_the_bot_ua_from_the_environment():
+    """The real path: DAIL_CONTACT_EMAIL set in the environment is in the UA after import."""
+    import os
+    import subprocess
+
+    env = {**os.environ, "DAIL_CONTACT_EMAIL": " ops@example.org "}
+    out = subprocess.run(
+        [sys.executable, "-c", "import services.http_engine as he; print(he.BOT_UA)"],
+        cwd=Path(__file__).resolve().parents[2],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=120,
+    )
+    expected = "dail-tracker-bot/0.1 (+https://github.com/peweet/dail_tracker; mailto:ops@example.org)"
+    assert out.stdout.strip() == expected
+
+
 def test_curl_candidates_are_absolute_and_prefer_configured_then_git(tmp_path, monkeypatch):
     import services.http_engine as he
 

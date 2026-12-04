@@ -45,7 +45,7 @@ from pathlib import Path
 import requests
 
 from config import BRONZE_DIR
-from services.http_engine import new_session
+from services.http_engine import BOT_UA, new_session
 
 logger = logging.getLogger("cro_poller")
 
@@ -69,7 +69,7 @@ logger = logging.getLogger("cro_poller")
 CKAN_BASE = "https://opendata.cro.ie"
 PACKAGE_ID = "companies"
 DEST_DIR = BRONZE_DIR / "cro"
-USER_AGENT = "dail-tracker-bot/0.1 (+https://github.com/peweet/dail_tracker; mailto:p.glynn18@gmail.com)"
+USER_AGENT = BOT_UA
 
 # validation floors — the register is ~815k rows / ~190MB unzipped. Floors reject
 # error pages / truncated transfers without being brittle to organic growth.

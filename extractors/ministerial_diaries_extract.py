@@ -52,7 +52,7 @@ from bs4 import BeautifulSoup
 
 from extractors._diary_minister import minister_from_filename
 from paths import PROJECT_ROOT, runtime_path
-from services.http_engine import new_session
+from services.http_engine import contact_headers, new_session
 from services.logging_setup import setup_standalone_logging
 from services.parquet_io import save_parquet
 from shared.pdf_classification import DIARY_TEXT_CHAR_THRESHOLD, decide_text_layer
@@ -92,7 +92,7 @@ HEADERS = {
     "Sec-Fetch-Mode": "navigate",
     "Sec-Fetch-Site": "same-origin",
     "Upgrade-Insecure-Requests": "1",
-    "From": "dail-tracker civic-data ingestion <p.glynn18@gmail.com>",  # honest contact, WAF-safe
+    **contact_headers("dail-tracker civic-data ingestion"),  # honest contact, WAF-safe; empty when unset
 }
 # One persistent Session shared by the listing crawl and the PDF downloads, so the
 # WAF/edge clearance cookie set on a dept's HTML listing page is carried into that

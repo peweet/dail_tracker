@@ -126,8 +126,15 @@ def _dry_one(page, rft: str) -> dict:
     download. Reports whether the notice is reachable, whether it bounced to a login wall, its
     title, and how many document links are visible pre-auth. Lets you cull a list before
     committing your supplier identity to anything."""
-    rec: dict = {"rft_id": rft, "status": "dry", "reachable": False, "login_wall": False,
-                 "docs_visible": 0, "title": "", "note": ""}
+    rec: dict = {
+        "rft_id": rft,
+        "status": "dry",
+        "reachable": False,
+        "login_wall": False,
+        "docs_visible": 0,
+        "title": "",
+        "note": "",
+    }
     try:
         page.goto(_detail_url(rft), wait_until="domcontentloaded")
         page.wait_for_timeout(2000)
@@ -241,7 +248,7 @@ def run(args) -> int:
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=not args.pause)
         ctx = browser.new_context(
-            user_agent="Mozilla/5.0 (dail-tracker research; mailto:p.glynn18@gmail.com)",
+            user_agent="Mozilla/5.0 (dail-tracker research; +https://github.com/peweet/dail_tracker)",
             accept_downloads=True,
         )
         page = ctx.new_page()
@@ -276,12 +283,21 @@ def run(args) -> int:
         with_docs = sum(r["docs_visible"] > 0 for r in rows)
         logger.info(
             "DRY-RUN DONE: %d/%d reachable, %d behind login wall, %d expose docs pre-auth. Manifest -> %s.",
-            reach, len(rows), walled, with_docs, out,
+            reach,
+            len(rows),
+            walled,
+            with_docs,
+            out,
         )
         for r in rows:
             logger.info(
                 "   %s reachable=%s login_wall=%s docs=%d | %s | %s",
-                r["rft_id"], r["reachable"], r["login_wall"], r["docs_visible"], r["title"], r["note"],
+                r["rft_id"],
+                r["reachable"],
+                r["login_wall"],
+                r["docs_visible"],
+                r["title"],
+                r["note"],
             )
         return 0
 
@@ -289,7 +305,11 @@ def run(args) -> int:
     with_formula = sum(r["formula_found"] for r in rows)
     logger.info(
         "DONE: %d/%d pulled, %d had a scoring section. Manifest -> %s (out dir %s).",
-        pulled, len(rows), with_formula, out, OUT_DIR,
+        pulled,
+        len(rows),
+        with_formula,
+        out,
+        OUT_DIR,
     )
     for r in rows:
         if r["status"] != "pulled":
@@ -303,9 +323,14 @@ def main() -> int:
     g.add_argument("--rfts", help="comma-separated RFT/resource ids (the allowlist)")
     g.add_argument("--rfts-file", help="file with one RFT id per line")
     ap.add_argument("--max-rfts", type=int, default=25, help="hard cap — guard against accidental harvest")
-    ap.add_argument("--dry-run", action="store_true",
-                    help="READ-ONLY triage: no login/download/express-interest; just report reachability per RFT")
-    ap.add_argument("--pause", action="store_true", help="headed + Playwright inspector for first-run selector discovery")
+    ap.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="READ-ONLY triage: no login/download/express-interest; just report reachability per RFT",
+    )
+    ap.add_argument(
+        "--pause", action="store_true", help="headed + Playwright inspector for first-run selector discovery"
+    )
     args = ap.parse_args()
     setup_standalone_logging("etenders_itt_pull_probe")
     return run(args)
