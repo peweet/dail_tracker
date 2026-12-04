@@ -76,6 +76,7 @@ Reach for the cheap path **first**; escalate to reading files only when it genui
 | can I sum these money columns? | never-sum grain rule (above) | assuming |
 | which doc covers X? | `doc/INDEX.md` | grepping `doc/` |
 | is this LIVE or experimental? | `doc/SANDBOX_MAP.md` | inferring from the path |
+| several lookups where each needs the last one's answer (a name, then its callers, then their tests) | one Python script through Bash that chains them and prints only the answer with `file:line` (a scratchpad file if it needs backslashes); the nightly review counts how often this is skipped | one Read or Grep call per step |
 | understand a whole module / cross-cutting behaviour | Read the file if it fits, else one scoped `Explore` subagent | iterating small scoped tools |
 | a sweep across many files | one scoped `Explore` subagent: the project's Haiku copy, dumps stay in its context | many main-thread Reads, or a general-purpose agent on the main model |
 | a well-briefed build (files+constraints+check known) | a lean implementation subagent; brief must name files, change, acceptance check | building in a long main thread |
