@@ -718,7 +718,7 @@ def render(sources: list[dict], resilience: dict | None = None) -> str:
     w("")
 
     if res["scan_errors"]:
-        w(f"### Scanner errors â€” {len(res['scan_errors'])} modules were not inspected\n")
+        w(f"### Scanner errors — {len(res['scan_errors'])} modules were not inspected\n")
         for rel, error in sorted(res["scan_errors"].items()):
             w(f"- `{rel}`: {error}")
         w("")
