@@ -1,6 +1,6 @@
 """Money-grain lint — no SQL view may SUM or UNION across money grains.
 
-The never-break rule (CLAUDE.md): the money grains never union/sum together —
+The never-break rule: the money grains never union/sum together —
 procurement awarded vs. payments vs. budget are different money, and TED
 overlaps awards. Until 2026-08-01 this rule was enforced by metadata only
 (fact-card ``never_sum_with`` carriage + per-row ``value_safe_to_sum`` flags,
@@ -111,7 +111,7 @@ def analyse(sql_text: str, view_name: str, grain_map: dict[str, str], view_grain
             if left and right and left != right:
                 violations.append(
                     f"{view_name}: UNION mixes money grains {sorted(left)} vs {sorted(right)} — "
-                    f"the grains are different money and never union (CLAUDE.md never-break rule)"
+                    f"the grains are different money and never union (never-break rule)"
                 )
 
         # a single SUM must not draw columns from >=2 grains
@@ -125,7 +125,7 @@ def analyse(sql_text: str, view_name: str, grain_map: dict[str, str], view_grain
             if len(arg_grains) >= 2:
                 violations.append(
                     f"{view_name}: SUM() draws columns from money grains {sorted(arg_grains)} — "
-                    f"never sum across grains (CLAUDE.md never-break rule)"
+                    f"never sum across grains (never-break rule)"
                 )
 
     return violations, grains_touched

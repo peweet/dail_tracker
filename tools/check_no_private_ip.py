@@ -48,8 +48,8 @@ from pathlib import Path
 _SCRIPT_PATH = Path(__file__).resolve()
 _PROJECT_ROOT = _SCRIPT_PATH.parents[1]
 
-# planning/product/ is its own nested private repo (separate remote, see CLAUDE.md's
-# multi-root layout) — this guard protects the PUBLIC root's tracked tree only. If a
+# planning/product/ is its own nested private repo (separate remote, see the repository
+# boundary notes in AGENTS.md) — this guard protects the PUBLIC root's tracked tree only. If a
 # copy of this script is ever invoked from inside that private repo (e.g. its own
 # tooling or hooks), it has nothing to check there and must not scan or error.
 _PRIVATE_NESTED_REPO_MARKER = "planning/product"

@@ -30,7 +30,7 @@ Two things here are not in any of the originals:
 
 Assumes a Streamlit server is already up (`streamlit run utility/app.py`); pass
 `--serve` to have the harness start and stop one itself. Booting the app costs
-~1 GB — see the memory note in CLAUDE.md before running a full sweep.
+about 1 GB of memory, so check free memory before running a full sweep.
 """
 
 from __future__ import annotations
