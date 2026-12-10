@@ -235,3 +235,113 @@ def test_all_branches_catches_a_leak_on_a_non_head_branch(tmp_path: Path, monkey
     by_branch = guard.find_all_branch_offenders()
     assert set(by_branch) == {"origin/leaky"}
     assert by_branch["origin/leaky"] == [("planning/product/engine.py", by_branch["origin/leaky"][0][1])]
+
+
+# ── 5. the ALLOWLIST must not quietly reopen a deny rule ─────────────────────
+# classify() returns before any deny rule for an ALLOWLIST path, so an entry under a deny
+# directory, or holding a deny substring, publishes that file. Each such entry needs a reviewed
+# reason here. Replaces a prose rule that the root instruction file used to carry.
+REVIEWED_ALLOWLIST_EXCEPTIONS: dict[str, str] = {
+    "test/mcp_server/test_mcp_siting_vocabulary.py": (
+        "tests the public MCP siting_check vocabulary guard; allowlisted in c506a21c05 (2026-08-08)"
+    ),
+}
+
+
+def allowlist_deny_overlaps(
+    allowlist: frozenset[str],
+    prefixes: tuple[str, ...],
+    substrings: tuple[str, ...],
+    exceptions: dict[str, str],
+    source: str = "",
+) -> list[str]:
+    """Messages for ALLOWLIST entries that hit a deny prefix or substring without a reviewed exception."""
+    lines = source.splitlines()
+
+    def line_of(entry: str) -> int:
+        return next((no for no, text in enumerate(lines, start=1) if f'"{entry}"' in text), 1)
+
+    out: list[str] = []
+    for entry in sorted(allowlist - set(exceptions)):
+        hits = [f"starts with deny prefix {p!r}" for p in prefixes if entry.startswith(p)]
+        hits += [f"holds deny substring {s!r}" for s in substrings if s in entry.lower()]
+        if hits:
+            out.append(
+                f"tools/check_no_private_ip.py:{line_of(entry)}: ALLOWLIST entry {entry!r} {' and '.join(hits)}, "
+                "and the allowlist overrides every deny rule; remove the entry, or if the file is truly public "
+                "add it to REVIEWED_ALLOWLIST_EXCEPTIONS in test/tools/test_check_no_private_ip.py with the reason."
+            )
+    for entry in sorted(set(exceptions) - allowlist):
+        out.append(
+            f"test/tools/test_check_no_private_ip.py:1: {entry!r} is no longer in ALLOWLIST; "
+            "delete it from REVIEWED_ALLOWLIST_EXCEPTIONS."
+        )
+    return out
+
+
+def test_planted_allowlist_entry_under_a_deny_rule_is_reported() -> None:
+    source = 'ALLOWLIST = frozenset(\n    {\n        "planning/product/core/engine.py",\n        "doc/x_SITING.md",\n'
+    found = allowlist_deny_overlaps(
+        frozenset({"planning/product/core/engine.py", "doc/x_SITING.md", "utility/app.py"}),
+        ("planning/product/",),
+        ("siting",),
+        {},
+        source,
+    )
+    assert len(found) == 2
+    assert found[0].startswith("tools/check_no_private_ip.py:4: ALLOWLIST entry 'doc/x_SITING.md' holds deny substring")
+    assert found[1].startswith(
+        "tools/check_no_private_ip.py:3: ALLOWLIST entry 'planning/product/core/engine.py' starts"
+    )
+    reviewed = {"doc/x_SITING.md": "r", "planning/product/core/engine.py": "r"}
+    assert allowlist_deny_overlaps(frozenset(reviewed), ("planning/product/",), ("siting",), reviewed) == []
+    assert "no longer in ALLOWLIST" in allowlist_deny_overlaps(frozenset(), (), (), {"gone.py": "r"})[0]
+
+
+def test_allowlist_does_not_reopen_a_deny_rule() -> None:
+    source = (_REPO / "tools" / "check_no_private_ip.py").read_text(encoding="utf-8")
+    problems = allowlist_deny_overlaps(
+        guard.ALLOWLIST, guard.DENY_DIR_PREFIXES, guard.DENY_SUBSTRINGS, REVIEWED_ALLOWLIST_EXCEPTIONS, source
+    )
+    assert not problems, "\n".join(problems)
+
+
+def allowlist_entries_classify_flags(allowlist: frozenset[str], exceptions: dict[str, str]) -> list[str]:
+    """ALLOWLIST entries that classify() flags, by ANY rule, once ALLOWLIST no longer shields them.
+
+    The prefix and substring comparison above misses DENY_EXACT, the site-report shapes and the secret
+    names; asking classify itself covers every deny rule, including one added later. The caller patches
+    guard.ALLOWLIST empty first."""
+    return [
+        f"ALLOWLIST entry {entry!r} is private by classify() ({reason}), and the allowlist overrides it; remove "
+        "the entry, or if the file is truly public add it to REVIEWED_ALLOWLIST_EXCEPTIONS with the reason."
+        for entry in sorted(allowlist - set(exceptions))
+        if (reason := guard.classify(entry)) is not None
+    ]
+
+
+def test_planted_allowlist_entry_flagged_by_any_deny_rule_is_reported(monkeypatch) -> None:
+    planted = frozenset(
+        {
+            "config/prod.pem",  # secret suffix: no deny prefix or substring
+            "pipeline_sandbox/planning_layers_wfs.py",  # DENY_EXACT
+            "out/site_53.27070_-9.05680_one_off_house_gis/site.geojson",  # site-report directory
+            "doc/private/reviewed.md",  # deny prefix, reviewed
+            "utility/app.py",
+        }
+    )
+    monkeypatch.setattr(guard, "ALLOWLIST", frozenset())
+    found = allowlist_entries_classify_flags(planted, {"doc/private/reviewed.md": "r"})
+    assert [line.split("'")[1] for line in found] == [
+        "config/prod.pem",
+        "out/site_53.27070_-9.05680_one_off_house_gis/site.geojson",
+        "pipeline_sandbox/planning_layers_wfs.py",
+    ]
+    assert allowlist_deny_overlaps(planted, guard.DENY_DIR_PREFIXES, guard.DENY_SUBSTRINGS, {}) != []
+
+
+def test_no_allowlist_entry_is_private_by_classify_unless_reviewed(monkeypatch) -> None:
+    allowlist = guard.ALLOWLIST
+    monkeypatch.setattr(guard, "ALLOWLIST", frozenset())
+    problems = allowlist_entries_classify_flags(allowlist, REVIEWED_ALLOWLIST_EXCEPTIONS)
+    assert not problems, "\n".join(problems)
