@@ -24,9 +24,12 @@ Also runs in the fast pytest suite via test/tools/test_conventions.py.
 from __future__ import annotations
 
 import ast
+import functools
 import re
+import subprocess
 import sys
-from pathlib import Path
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
 # Two extractor roots since the civic planning lane moved under planning/ (consolidation plan §6):
@@ -111,7 +114,7 @@ BASELINE_RAW_COVERAGE = {
     "ted_ireland_tenders_extract.py",
 }
 
-# R11: pandas in the ETL layer. CLAUDE.md never-break rule: "Polars for ETL,
+# R11: pandas in the ETL layer. Never-break rule: "Polars for ETL,
 #     pandas only in the UI layer." Baseline is EMPTY (verified zero offenders
 #     across both extractor roots 2026-07-31) — this is the R3 pattern: lock in
 #     100% adoption before the first offender exists. The concrete threat is
@@ -204,7 +207,7 @@ EXTRACTOR_RULES = [
         "pandas-in-etl",
         RE_PANDAS_IMPORT,
         BASELINE_PANDAS_IMPORT,
-        "Polars for ETL; pandas only in the UI layer (CLAUDE.md never-break rule)",
+        "Polars for ETL; pandas only in the UI layer (never-break rule)",
     ),
     (
         "row-iteration",
@@ -344,7 +347,9 @@ RULE_JARGON_EXEMPT = {"communication.md", "evidence.md"}
 
 def _rule_file_jargon() -> list[str]:
     out: list[str] = []
-    targets = [ROOT / "CLAUDE.md"] + sorted((ROOT / ".claude" / "rules").glob("*.md"))
+    # AGENTS.md is the file every agent loads; CLAUDE.md is its one-line adapter and stays listed so a
+    # checkout that still holds prose there is read too.
+    targets = [ROOT / "AGENTS.md", ROOT / "CLAUDE.md"] + sorted((ROOT / ".claude" / "rules").glob("*.md"))
     for md in targets:
         if not md.exists() or md.name in RULE_JARGON_EXEMPT:
             continue
@@ -479,7 +484,7 @@ def _raw_parquet_outside_extractors() -> list[str]:
 
 
 # ── R14: hand-rolled accent-fold normalisation ───────────────────────────────
-# CLAUDE.md never-break rule: the members join key is the normalised TD name —
+# Never-break rule: the members join key is the normalised TD name —
 # "reuse the existing normaliser; don't invent matching." The canonicals are
 # shared/normalise_join_key.py and shared/name_norm.py. 25 files predating this
 # rule carry their own unicodedata.normalize("NFKD"/"NFD") call (many fold ORG
@@ -667,25 +672,783 @@ def _streamlit_api_compliance() -> tuple[list[str], list[str]]:
     return violations, stale
 
 
-def main() -> int:
+# ── Shared helpers for R15-R20 ────────────────────────────────────────────────
+# These rules read the AST, not the raw text: a comment or docstring that QUOTES a
+# banned call (council_votes_extract.py:108 describes the difflib defect it fixed)
+# must not count, and an aliased import must not slip past.
+_SKIP_DIRS = {"__pycache__", ".venv", "node_modules", "sandbox", "pipeline_sandbox"}
+
+
+def _py_files(root: Path) -> list[Path]:
+    if not root.exists():
+        return []
+    return sorted(p for p in root.rglob("*.py") if not set(p.relative_to(root).parts[:-1]) & _SKIP_DIRS)
+
+
+def _root_label(root: Path) -> str:
+    try:
+        return root.relative_to(ROOT).as_posix()
+    except ValueError:
+        return root.as_posix()
+
+
+def _empty_scan(rule: str, roots: tuple[Path, ...], files: list[Path]) -> list[str]:
+    """Violations for a missing scan root, or for a root that holds none of the scanned ``files``: an empty
+    scan is not a pass.
+
+    Each root is judged on its own, so a populated root cannot hide an empty one. Without this a moved or
+    renamed folder turns the rule into a silent pass, and every baseline row only shows up as a stale NOTE."""
+    missing = [
+        f"[{rule}] {_root_label(root)}/ — the scan root is missing, so this rule checked nothing: restore the "
+        "folder or correct its path in tools/check_conventions.py"
+        for root in roots
+        if not root.is_dir()
+    ]
+    empty = [root for root in roots if root.is_dir() and not any(py.is_relative_to(root) for py in files)]
+    if not empty:
+        return missing
+    labels = ", ".join(f"{_root_label(root)}/" for root in empty)
+    return missing + [
+        f"[{rule}] {labels} — zero files scanned, so this rule checked nothing there: correct the scan path or "
+        "file pattern in tools/check_conventions.py"
+    ]
+
+
+def _import_aliases(tree: ast.AST, module: str, names: set[str]) -> tuple[set[str], set[str]]:
+    """Local names bound to ``module`` itself, and to ``names`` imported from it.
+
+    ``from module import *`` binds every one of ``names``."""
+    modules: set[str] = set()
+    bound: set[str] = set()
+    parent, _, leaf = module.rpartition(".")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(alias.asname or module for alias in node.names if alias.name == module)
+        elif isinstance(node, ast.ImportFrom) and node.module == module:
+            star = any(alias.name == "*" for alias in node.names)
+            bound.update(names if star else {alias.asname or alias.name for alias in node.names if alias.name in names})
+        elif isinstance(node, ast.ImportFrom) and parent and node.module == parent:
+            modules.update(alias.asname or leaf for alias in node.names if alias.name == leaf)
+    return modules, bound
+
+
+@functools.lru_cache(maxsize=512)
+def _parse(source: str) -> ast.Module:
+    """R18 and R19 read the same page files; parse each once. Callers must not mutate the tree."""
+    return ast.parse(source)
+
+
+def _dotted(node: ast.AST) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        head = _dotted(node.value)
+        return f"{head}.{node.attr}" if head else ""
+    return ""
+
+
+def _string_constants(tree: ast.AST) -> list[ast.Constant]:
+    """Every str literal (f-string parts included) except docstrings."""
+    docstrings: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.body:
+            first = node.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                docstrings.add(id(first.value))
+    return [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings
+    ]
+
+
+def _scan(files: list[Path], detector, prefilter: re.Pattern[str], rule: str) -> tuple[dict[str, list[int]], list[str]]:
+    """Run ``detector(source) -> [line, ...]`` over files the cheap ``prefilter`` regex matches.
+
+    Returns ({rel: lines}, syntax_error_violations). A file that does not parse fails
+    loudly instead of passing silently (same stance as R7)."""
+    hits: dict[str, list[int]] = {}
+    errors: list[str] = []
+    for py in files:
+        source = py.read_text(encoding="utf-8", errors="replace")
+        if not prefilter.search(source):
+            continue
+        rel = py.relative_to(ROOT).as_posix()
+        try:
+            lines = detector(source)
+        except SyntaxError as exc:
+            errors.append(f"[{rule}] {rel}:{exc.lineno or 1} — syntax error prevented the check; fix the syntax")
+            continue
+        if lines:
+            hits[rel] = lines
+    return hits, errors
+
+
+@dataclass(frozen=True)
+class CountRatchet:
+    """One per-file count ratchet: its rule tag, its baseline and how its messages read."""
+
+    rule: str
+    baseline: dict[str, int]
+    baseline_name: str
+    what: str
+    fix: str
+
+
+def _count_ratchet(ratchet: CountRatchet, hits: dict[str, list[int]]) -> tuple[list[str], list[str]]:
+    """Per-file COUNT ratchet: a grandfathered file may not gain a new occurrence either.
+
+    A set-of-files baseline would let a grandfathered file keep growing the pattern;
+    counting closes that hole while still pinning every grandfathered file by name."""
+    rule, baseline, baseline_name, what = ratchet.rule, ratchet.baseline, ratchet.baseline_name, ratchet.what
     violations: list[str] = []
-    stale_baseline: list[str] = []
+    stale: list[str] = []
+    for rel in sorted(hits):
+        lines = hits[rel]
+        allowed = baseline.get(rel, 0)
+        if len(lines) <= allowed:
+            continue
+        shown = ",".join(str(n) for n in lines[:12]) + (f" (+{len(lines) - 12} more)" if len(lines) > 12 else "")
+        allow = f"{baseline_name} allows {allowed}" if allowed else "none allowed"
+        violations.append(f"[{rule}] {rel}:{shown} — {len(lines)} {what}, {allow}: {ratchet.fix}")
+    for rel, allowed in sorted(baseline.items()):
+        found = len(hits.get(rel, []))
+        if found < allowed:
+            action = f"lower it to {found}" if found else "remove the entry"
+            stale.append(f"[{rule}] {rel} has {found} {what} where {baseline_name} allows {allowed} — {action}")
+    return violations, stale
 
+
+# ── R15: ad-hoc DuckDB connections in query functions ────────────────────────
+# dail_tracker_core/AGENTS.md L5: "Reuse the shared connection and view-registration
+# helpers. Do not open ad-hoc DuckDB connections in query functions." A query that opens
+# its own connection runs against no registered views and outside the connection setup in
+# dail_tracker_core/connections.py. Zero offenders at introduction (2026-12-10), so the
+# baseline is empty: the R3 move. connections.py and db.py sit outside queries/ on purpose.
+# Module-level calls that run on duckdb's default in-process connection count too (duckdb.sql,
+# duckdb.execute, duckdb.query, duckdb.read_parquet, duckdb.table and the rest of DUCKDB_MODULE_CALLS):
+# that connection is just as ad hoc. None of them had an offender on 2026-12-10.
+BASELINE_ADHOC_DUCKDB: set[str] = set()
+DUCKDB_MODULE_CALLS = {
+    "connect",
+    "cursor",
+    "default_connection",
+    "execute",
+    "from_arrow",
+    "from_df",
+    "query",
+    "read_csv",
+    "read_json",
+    "read_parquet",
+    "sql",
+    "table",
+    "values",
+    "view",
+}
+
+
+def duckdb_connect_lines(source: str) -> list[int]:
+    """Line numbers of calls to DUCKDB_MODULE_CALLS on the duckdb module itself, alias-aware."""
+    tree = _parse(source)
+    modules, funcs = _import_aliases(tree, "duckdb", DUCKDB_MODULE_CALLS)
+    modules.add("duckdb")
+    lines = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if (
+            isinstance(func, ast.Attribute) and func.attr in DUCKDB_MODULE_CALLS and _dotted(func.value) in modules
+        ) or (isinstance(func, ast.Name) and func.id in funcs):
+            lines.append(node.lineno)
+    return sorted(lines)
+
+
+def _adhoc_duckdb_connect() -> tuple[list[str], list[str]]:
+    rule = "adhoc-duckdb-connect"
+    root = ROOT / "dail_tracker_core" / "queries"
+    files = _py_files(root)
+    # Every way to reach duckdb's module functions names the module, aliases included.
+    hits, errors = _scan(files, duckdb_connect_lines, re.compile(r"duckdb"), rule)
+    fix = (
+        "take the connection as a parameter or get it from dail_tracker_core.connections "
+        "(domain_conn / api_conn) or dail_tracker_core.db.connect_with_views, which register the views; "
+        "a query function never calls duckdb.connect, nor a module-level duckdb call such as duckdb.sql, "
+        "duckdb.query or duckdb.read_parquet, which run on duckdb's default connection"
+    )
+    violations = (
+        _empty_scan(rule, (root,), files)
+        + errors
+        + [
+            f"[{rule}] {rel}:{line} — {fix}"
+            for rel, lines in sorted(hits.items())
+            if rel not in BASELINE_ADHOC_DUCKDB
+            for line in lines
+        ]
+    )
+    stale = [
+        f"[{rule}] {rel} no longer offends — remove it from the baseline"
+        for rel in sorted(BASELINE_ADHOC_DUCKDB - set(hits))
+    ]
+    return violations, stale
+
+
+# ── R16: every extractor ships a test ────────────────────────────────────────
+# extractors/AGENTS.md L6: "Add or update the closest test/extractors/test_<name>.py
+# test." Only EXISTENCE is decidable; whether the test covers the change stays review
+# work. A test counts under either spelling, test_<stem>.py or test_<stem minus
+# _extract>.py (10 extractors used the short form at introduction), or under an explicit
+# alias below for a test that imports the extractor under another name.
+EXTRACTOR_TEST_DIR = ("test", "extractors")
+EXTRACTOR_TEST_ALIASES = {
+    # imports procurement_etenders_extract as pe (test file line 24)
+    "extractors/procurement_etenders_extract.py": "test/extractors/test_procurement_etenders_sentinels.py",
+    # imports planning.civic.extractors.opr_plan_directions_extract (test file line 22)
+    "planning/civic/extractors/opr_plan_directions_extract.py": "test/sql_views/test_la_plan_directions.py",
+}
+# Frozen 2026-12-10: the 28 *_extract.py files with no test. This set may only SHRINK.
+BASELINE_EXTRACTOR_WITHOUT_TEST: set[str] = {
+    "extractors/cbi_registers_extract.py",
+    "extractors/census_saps_land_extract.py",
+    "extractors/cso_pxstat_extract.py",
+    "extractors/dafm_forestry_extract.py",
+    "extractors/disclosed_bq_po_newbodies_extract.py",
+    "extractors/epa_licensed_facilities_extract.py",
+    "extractors/etenders_live_tenders_extract.py",
+    "extractors/fj_land_price_extract.py",
+    "extractors/housing_construction_pipeline_extract.py",
+    "extractors/ipav_farming_extract.py",
+    "extractors/la_afs_balancesheet_extract.py",
+    "extractors/la_afs_loanmovement_extract.py",
+    "extractors/la_councillor_payments_extract.py",
+    "extractors/lgas_audit_reports_extract.py",
+    "extractors/local_authority_arv_extract.py",
+    "extractors/lpt_laf_extract.py",
+    "extractors/ministerial_diaries_extract.py",
+    "extractors/nphdb_bam_disclosures_extract.py",
+    "extractors/npws_datasheets_extract.py",
+    "extractors/ppr_sales_extract.py",
+    "extractors/procurement_la_payments_extract.py",
+    "extractors/procurement_public_body_extract.py",
+    "extractors/si_legislation_directory_extract.py",
+    "extractors/si_lrc_classlist_extract.py",
+    "extractors/ted_ireland_buyer_history_extract.py",
+    "extractors/ted_ireland_extract.py",
+    "extractors/ted_ireland_tenders_extract.py",
+    "extractors/ted_ireland_winner_history_extract.py",
+}
+
+
+def _extractor_has_test(rel: str, stem: str) -> bool:
+    tests = ROOT.joinpath(*EXTRACTOR_TEST_DIR)
+    short = stem.removesuffix("_extract")
+    if (tests / f"test_{stem}.py").exists() or (tests / f"test_{short}.py").exists():
+        return True
+    alias = EXTRACTOR_TEST_ALIASES.get(rel)
+    return bool(alias) and (ROOT / alias).exists()
+
+
+def _extractors_without_tests() -> tuple[list[str], list[str]]:
+    rule = "extractor-without-test"
+    extractors = [py for exdir in EXTRACTOR_DIRS for py in sorted(exdir.glob("*_extract.py"))]
+    missing: set[str] = set()
+    for py in extractors:
+        rel = py.relative_to(ROOT).as_posix()
+        if not _extractor_has_test(rel, py.stem):
+            missing.add(rel)
+    test_dir = "/".join(EXTRACTOR_TEST_DIR)
+    violations = _empty_scan(rule, tuple(EXTRACTOR_DIRS), extractors) + [
+        f"[{rule}] {rel}:1 — no {test_dir}/test_{Path(rel).stem}.py exists: add one that runs the "
+        f"extractor's parsing on a small fixture before the extractor merges"
+        for rel in sorted(missing - BASELINE_EXTRACTOR_WITHOUT_TEST)
+    ]
+    stale = [
+        f"[{rule}] {rel} now has a test or no longer exists — remove it from BASELINE_EXTRACTOR_WITHOUT_TEST"
+        for rel in sorted(BASELINE_EXTRACTOR_WITHOUT_TEST - missing)
+    ]
+    return violations, stale
+
+
+# ── R17: pandas in dail_tracker_core ─────────────────────────────────────────
+# .claude/rules/data-access.md L20: polars for heavy transforms, pandas only at the
+# render boundary. dail_tracker_core is shared by the API, the MCP server and the UI, so
+# it is not that boundary: utility/ is. R11 covers the extractor roots only; this extends
+# the same regex to the core package. Frozen 2026-12-10 at today's importers.
+BASELINE_PANDAS_IN_CORE: set[str] = {
+    "dail_tracker_core/attendance.py",
+    "dail_tracker_core/dossiers.py",
+    "dail_tracker_core/queries/lobbying.py",
+    "dail_tracker_core/queries/votes.py",
+    "dail_tracker_core/results.py",
+    "dail_tracker_core/serialize.py",
+}
+
+
+def _pandas_in_core() -> tuple[list[str], list[str]]:
+    rule = "pandas-in-core"
+    root = ROOT / "dail_tracker_core"
+    files = _py_files(root)
+    offenders: dict[str, list[int]] = {}
+    for py in files:
+        source = py.read_text(encoding="utf-8", errors="replace")
+        lines = [source[: m.start()].count("\n") + 1 for m in RE_PANDAS_IMPORT.finditer(source)]
+        if lines:
+            offenders[py.relative_to(ROOT).as_posix()] = lines
+    fix = (
+        "dail_tracker_core feeds the API, MCP and UI, so keep it in polars/duckdb "
+        "and convert to pandas only in utility/ where the page renders"
+    )
+    violations = _empty_scan(rule, (root,), files) + [
+        f"[{rule}] {rel}:{line} — {fix}"
+        for rel, lines in sorted(offenders.items())
+        if rel not in BASELINE_PANDAS_IN_CORE
+        for line in lines
+    ]
+    stale = [
+        f"[{rule}] {rel} no longer imports pandas — remove it from BASELINE_PANDAS_IN_CORE"
+        for rel in sorted(BASELINE_PANDAS_IN_CORE - set(offenders))
+    ]
+    return violations, stale
+
+
+# R17 also counts the calls that make a pandas frame with no pandas import in the file:
+# duckdb's .df() / .fetchdf() / .fetch_df() and polars or Arrow .to_pandas(). Frozen 2026-12-10
+# as per-file COUNTS (see _count_ratchet), so a grandfathered file cannot add a second one.
+PANDAS_CALLS = {"df", "fetchdf", "fetch_df", "to_pandas"}
+BASELINE_PANDAS_CALLS_IN_CORE: dict[str, int] = {
+    "dail_tracker_core/dossiers.py": 1,  # :688 publisher names via .df()
+    "dail_tracker_core/queries/__init__.py": 1,  # :51 the shared query runner's .df()
+}
+
+
+def pandas_call_lines(source: str) -> list[int]:
+    """One entry per ``.df()``, ``.fetchdf()``, ``.fetch_df()`` or ``.to_pandas()`` call."""
+    tree = _parse(source)
+    return sorted(
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in PANDAS_CALLS
+    )
+
+
+def _pandas_calls_in_core() -> tuple[list[str], list[str]]:
+    rule = "pandas-call-in-core"
+    root = ROOT / "dail_tracker_core"
+    files = _py_files(root)
+    prefilter = re.compile(r"\.\s*(?:df|fetchdf|fetch_df|to_pandas)\s*\(")
+    hits, errors = _scan(files, pandas_call_lines, prefilter, rule)
+    ratchet = CountRatchet(
+        rule=rule,
+        baseline=BASELINE_PANDAS_CALLS_IN_CORE,
+        baseline_name="BASELINE_PANDAS_CALLS_IN_CORE",
+        what="pandas conversion call(s)",
+        fix="dail_tracker_core feeds the API, MCP and UI, so return polars (.pl()) or rows and convert to "
+        "pandas only in utility/ where the page renders",
+    )
+    violations, stale = _count_ratchet(ratchet, hits)
+    return _empty_scan(rule, (root,), files) + errors + violations, stale
+
+
+def _pages_dir() -> Path:
+    """Read at call time, so a test that repoints ROOT repoints this too."""
+    return ROOT / "utility" / "pages_code"
+
+
+# ── R18: inline style= attributes in page HTML ───────────────────────────────
+# dail_tracker_bold_ui_contract_pack_v5/AGENTS.md L232: "Add reusable global classes
+# when needed. Do not create a new page-local CSS system. No inline style="" attributes."
+# Read from str literals only, so a Python keyword argument named style= never counts.
+# Frozen 2026-12-10 as per-file COUNTS (see _count_ratchet): most page files carried some
+# at introduction, so a file-level baseline would have exempted most of the tree.
+RE_INLINE_STYLE = re.compile(r"""(?<![\w-])style\s*=\s*["']""", re.IGNORECASE)
+# 242 attributes across 27 files at introduction.
+BASELINE_INLINE_STYLE: dict[str, int] = {
+    "utility/pages_code/accommodation_spend.py": 39,
+    "utility/pages_code/body.py": 1,
+    "utility/pages_code/committees.py": 6,
+    "utility/pages_code/company.py": 3,
+    "utility/pages_code/constituency.py": 7,
+    "utility/pages_code/corporate.py": 16,
+    "utility/pages_code/election_2024.py": 20,
+    "utility/pages_code/follow_the_money.py": 1,
+    "utility/pages_code/housing.py": 3,
+    "utility/pages_code/judiciary.py": 9,
+    "utility/pages_code/legislation.py": 1,
+    "utility/pages_code/lobbying_3.py": 12,
+    "utility/pages_code/local_government.py": 14,
+    "utility/pages_code/member_overview.py": 7,
+    "utility/pages_code/ministerial_diaries.py": 14,
+    "utility/pages_code/procurement/_shared.py": 1,
+    "utility/pages_code/procurement/councils.py": 4,
+    "utility/pages_code/procurement/national.py": 1,
+    "utility/pages_code/procurement/patterns.py": 5,
+    "utility/pages_code/procurement/pay_profiles.py": 3,
+    "utility/pages_code/procurement/profiles.py": 3,
+    "utility/pages_code/procurement/ted.py": 3,
+    "utility/pages_code/public_appointments.py": 8,
+    "utility/pages_code/public_payments.py": 9,
+    "utility/pages_code/statutory_instruments.py": 8,
+    "utility/pages_code/your_council.py": 13,
+    "utility/pages_code/your_councillors.py": 31,
+}
+
+
+def inline_style_lines(source: str) -> list[int]:
+    """One entry per inline style= attribute inside a string literal (docstrings excluded)."""
+    tree = _parse(source)
+    return sorted(node.lineno for node in _string_constants(tree) for _ in RE_INLINE_STYLE.finditer(node.value))
+
+
+def _inline_style() -> tuple[list[str], list[str]]:
+    root = _pages_dir()
+    files = _py_files(root)
+    hits, errors = _scan(files, inline_style_lines, re.compile(r"style\s*=", re.IGNORECASE), "inline-style")
+    errors = _empty_scan("inline-style", (root,), files) + errors
+    ratchet = CountRatchet(
+        rule="inline-style",
+        baseline=BASELINE_INLINE_STYLE,
+        baseline_name="BASELINE_INLINE_STYLE",
+        what="inline style= attribute(s)",
+        fix='move the styling into a reusable class in utility/static/dailtracker.css and use class="..." instead',
+    )
+    violations, stale = _count_ratchet(ratchet, hits)
+    return errors + violations, stale
+
+
+# ── R19: custom JavaScript outside the one component module ──────────────────
+# dail_tracker_bold_ui_contract_pack_v5/AGENTS.md L33 bans injecting <script> tags;
+# L36: "Custom JavaScript is permitted only via the CCv2 API (st.components.v2.component())".
+# A <script> inside any str literal, or a streamlit.components.v1.html(...) call, in page
+# or ui code is an offence unless it is in JS_COMPONENT_MODULES. Zero offenders at
+# introduction (2026-12-10; utility/ui/components.py:1910 mentions <script> in a comment,
+# which this AST scan ignores), so there is no baseline.
+JS_COMPONENT_MODULES = {"utility/ui/spa_links.py"}
+RE_SCRIPT_TAG = re.compile(r"<script\b", re.IGNORECASE)
+
+
+def custom_js_lines(source: str) -> list[int]:
+    tree = _parse(source)
+    lines = [node.lineno for node in _string_constants(tree) if RE_SCRIPT_TAG.search(node.value)]
+    modules, funcs = _import_aliases(tree, "streamlit.components.v1", {"html"})
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr == "html":
+            owner = _dotted(func.value)
+            if owner in modules or owner == "components.v1" or owner.endswith(".components.v1"):
+                lines.append(node.lineno)
+        elif isinstance(func, ast.Name) and func.id in funcs:
+            lines.append(node.lineno)
+    return sorted(lines)
+
+
+def _custom_js() -> tuple[list[str], list[str]]:
+    rule = "custom-js"
+    roots = (_pages_dir(), ROOT / "utility" / "ui")
+    files = [py for root in roots for py in _py_files(root)]
+    prefilter = re.compile(r"<script|streamlit\.components|components\.v1", re.IGNORECASE)
+    hits, errors = _scan(files, custom_js_lines, prefilter, rule)
+    errors = _empty_scan(rule, roots, files) + errors
+    allowed = sorted(JS_COMPONENT_MODULES)[0]
+    fix = (
+        "custom JavaScript is allowed only as a CCv2 component (st.components.v2.component) in "
+        f"{allowed}; render markup with st.html and no <script> tag or components.html call"
+    )
+    violations = errors + [
+        f"[{rule}] {rel}:{line} — {fix}"
+        for rel, lines in sorted(hits.items())
+        if rel not in JS_COMPONENT_MODULES
+        for line in lines
+    ]
+    return violations, []
+
+
+# ── R20: fuzzy matching of person or organisation names in extractors ────────
+# R14 stops a hand-rolled accent fold; it does not stop similarity matching, which is how
+# two different people became one: council_votes_extract.normalise_members folded names
+# with difflib.get_close_matches(cutoff=0.6) and gave John Pender's votes to Daniel Pender
+# (fixed in commit 4d1f7e4a30, which moved it onto RosterResolver). Counted: calls to
+# difflib.get_close_matches / difflib.SequenceMatcher (alias-aware, and bare calls after
+# `from difflib import *`), imports of a
+# third-party fuzzy matcher, and DuckDB similarity functions inside SQL strings. The
+# shared resolvers live in shared/, outside this scan. Frozen 2026-12-10 as per-file
+# COUNTS, so a grandfathered file cannot add a second matcher either.
+FUZZY_LIBS = (
+    "rapidfuzz",
+    "thefuzz",
+    "fuzzywuzzy",
+    "jellyfish",
+    "Levenshtein",
+    "textdistance",
+    "polyleven",
+    "strsimpy",
+    "fuzzyset",
+    "recordlinkage",
+    "splink",
+)
+RE_SQL_SIMILARITY = re.compile(
+    r"\b(?:jaro_winkler_similarity|jaro_similarity|damerau_levenshtein|levenshtein|jaccard)\s*\(", re.IGNORECASE
+)
+# council_votes_extract.py: RosterResolver.initials (:293) and the corpus-roster fold (:1010) use
+# SequenceMatcher >= 0.86 on the SURNAME only, after an exact first-initial match, and keep the row
+# as printed when the match is ambiguous. sipo_expenses_paddle_etl.match_constituency (:116, :119)
+# matches OCR'd CONSTITUENCY names with get_close_matches(cutoff=0.80). The scan is not semantic, so
+# both are grandfathered rather than judged here.
+BASELINE_FUZZY_NAME_MATCH: dict[str, int] = {
+    "extractors/council_votes_extract.py": 2,
+    "extractors/sipo_expenses_paddle_etl.py": 2,
+}
+
+
+def fuzzy_match_lines(source: str) -> list[int]:
+    tree = _parse(source)
+    modules, funcs = _import_aliases(tree, "difflib", {"get_close_matches", "SequenceMatcher"})
+    lines = [node.lineno for node in _string_constants(tree) if RE_SQL_SIMILARITY.search(node.value)]
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            if (
+                isinstance(func, ast.Attribute)
+                and func.attr in {"get_close_matches", "SequenceMatcher"}
+                and _dotted(func.value) in modules
+            ) or (isinstance(func, ast.Name) and func.id in funcs):
+                lines.append(node.lineno)
+        elif isinstance(node, ast.Import):
+            lines.extend(node.lineno for a in node.names if a.name.split(".")[0] in FUZZY_LIBS)
+        elif isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[0] in FUZZY_LIBS:
+            lines.append(node.lineno)
+    return sorted(lines)
+
+
+def _fuzzy_name_matching() -> tuple[list[str], list[str]]:
+    rule = "fuzzy-name-match"
+    files = [py for exdir in EXTRACTOR_DIRS for py in _py_files(exdir)]
+    prefilter = re.compile("|".join(("difflib", "jaro", "levenshtein", "jaccard", *FUZZY_LIBS)), re.IGNORECASE)
+    hits, errors = _scan(files, fuzzy_match_lines, prefilter, rule)
+    errors = _empty_scan(rule, tuple(EXTRACTOR_DIRS), files) + errors
+    ratchet = CountRatchet(
+        rule=rule,
+        baseline=BASELINE_FUZZY_NAME_MATCH,
+        baseline_name="BASELINE_FUZZY_NAME_MATCH",
+        what="fuzzy matcher(s)",
+        fix="similarity matching merged two different councillors in commit 4d1f7e4a30, so match names on an "
+        "exact key from shared.normalise_join_key or shared.name_norm, or through a resolver that refuses "
+        "ambiguous candidates, and quarantine what does not match",
+    )
+    violations, stale = _count_ratchet(ratchet, hits)
+    return errors + violations, stale
+
+
+# -- R21: pipeline_sandbox/ stays on its own side of the import line --
+# dail_tracker_bold_ui_contract_pack_v5/CLAUDE.md L98-L104: pipeline_sandbox/ is self-contained. It does
+# not import the main pipeline, and nothing outside it calls into it. Two directions, read with ast:
+# (a) a module outside pipeline_sandbox/ and test/ imports pipeline_sandbox or a submodule; (b) a module
+# under pipeline_sandbox/ imports the root pipeline module. Both counts were zero on 2026-12-10, so the
+# baseline is empty: the R3 move. test/ may import the sandbox to test it. Git supplies the file list:
+# tracked .py files plus untracked ones that no ignore rule covers. So a new file counts before it is
+# staged, and an ignored scratch tree (logs/, tmp/) is never read. A tree that is not a git checkout (a
+# test's tmp_path), or one where git fails, is walked instead, and the run prints one NOTE that says so and
+# why. Git mode does not read inside a submodule or an untracked nested repository; the public tree has neither.
+# Scope: what the scan for (a) leaves out besides pipeline_sandbox/ itself, dot-folders and
+# _BOUNDARY_SKIP_NAMES. data/ holds pipeline output; planning/product/ and apps/public-signal/ are separate
+# private repositories this one does not track.
+SANDBOX_BOUNDARY_SKIP = frozenset({"test", "data", "planning/product", "apps/public-signal"})
+# Folder names R21 never reads, wherever they sit. Unlike _SKIP_DIRS this set leaves out "sandbox". A
+# folder such as planning/civic/sandbox/ sits outside pipeline_sandbox/, so an import from it crosses the line.
+_BOUNDARY_SKIP_NAMES = frozenset({"__pycache__", "node_modules"})
+BASELINE_PIPELINE_SANDBOX_IMPORTS: set[str] = set()
+DYNAMIC_IMPORT_CALLS = {"import_module", "__import__"}
+# The separator every rule here prints, spelled with chr so this file gains no non-ASCII byte.
+_EM_DASH = chr(0x2014)
+_SANDBOX_INWARD_FIX = (
+    "pipeline_sandbox/ holds experiments, so promote the code you need into a live package with its tests "
+    "and import it from there"
+)
+_SANDBOX_OUTWARD_FIX = (
+    "a pipeline_sandbox/ module is self-contained, so read the parquet or CSV the pipeline writes instead of "
+    "importing the pipeline module"
+)
+
+
+def _imported_names(node: ast.AST) -> list[str]:
+    """Absolute module names an import statement, or an import_module / __import__ call with a literal, loads.
+
+    The literal may be the first argument or the `name=` keyword. The rule cannot see a name built at run
+    time (an f-string or a variable), code run through exec or runpy, or a sys.path edit followed by a plain
+    import of a module inside pipeline_sandbox/."""
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    if isinstance(node, ast.ImportFrom):
+        return [node.module] if node.module and not node.level else []
+    if isinstance(node, ast.Call) and _dotted(node.func).rpartition(".")[2] in DYNAMIC_IMPORT_CALLS:
+        keyword = next((kw.value for kw in node.keywords if kw.arg == "name"), None)
+        first = node.args[0] if node.args else keyword
+        return [first.value] if isinstance(first, ast.Constant) and isinstance(first.value, str) else []
+    return []
+
+
+def module_import_lines(source: str, module: str) -> list[int]:
+    """Line numbers of imports that load ``module`` or one of its submodules.
+
+    A relative import never reaches a top-level module, so it never counts."""
+    tree = _parse(source)
+    return sorted(
+        node.lineno
+        for node in ast.walk(tree)
+        if any(name == module or name.startswith(module + ".") for name in _imported_names(node))
+    )
+
+
+def _scanned_folder(folder: PurePosixPath, skip: frozenset[str]) -> bool:
+    """Whether R21 reads ``folder``, a path relative to its scan root.
+
+    A dot-folder, a _BOUNDARY_SKIP_NAMES name and a ``skip`` path are left out."""
+    name = folder.name
+    return not name.startswith(".") and name not in _BOUNDARY_SKIP_NAMES and folder.as_posix() not in skip
+
+
+def _walk_modules(root: Path, skip: frozenset[str] = frozenset()) -> list[Path]:
+    """Every .py file under ``root`` in a folder R21 reads. This is the fallback when git cannot list files."""
+    found: list[Path] = []
+    for directory, subdirs, filenames in root.walk():
+        rel = PurePosixPath(directory.relative_to(root).as_posix())
+        subdirs[:] = sorted(name for name in subdirs if _scanned_folder(rel / name, skip))
+        found.extend(directory / name for name in filenames if name.endswith(".py"))
+    return sorted(found)
+
+
+def _git_modules(root: Path) -> list[Path] | None:
+    """The .py files git lists under ``root``: tracked ones, plus untracked ones no ignore rule covers.
+
+    None when ``root`` is not the top of a git checkout or git fails, so the caller walks the folder instead.
+    A listed file that is not on disk (outside a sparse checkout, or deleted) is left out. git lists a
+    submodule as one entry and an untracked nested repository as one folder, so the files inside either are
+    not read in git mode; the public tree has neither."""
+    if not (root / ".git").exists():
+        return None
+    try:
+        listed = subprocess.run(
+            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.py"],
+            cwd=root,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return sorted({root / rel for rel in listed.split("\0") if rel and (root / rel).is_file()})
+
+
+def _in_scanned_folders(path: Path, root: Path, skip: frozenset[str]) -> bool:
+    """Whether every folder between ``root`` and ``path`` is one R21 reads."""
+    rel = PurePosixPath(path.relative_to(root).as_posix())
+    return all(_scanned_folder(folder, skip) for folder in list(rel.parents)[:-1])
+
+
+def _walk_note(root: Path) -> str:
+    """The NOTE R21 prints when it walks ``root`` because git could not list its files, with the reason."""
+    why = "is not a git checkout" if not (root / ".git").exists() else "is a git checkout but git ls-files failed"
+    return (
+        f"NOTE  [pipeline-sandbox-boundary] {root.as_posix()} {why}, so R21 walks the folder instead: ignored "
+        "scratch trees are read too"
+    )
+
+
+def _boundary_files(sandbox: Path) -> tuple[list[Path], list[Path]]:
+    """(modules outside ``sandbox`` and SANDBOX_BOUNDARY_SKIP, modules inside ``sandbox``)."""
+    outside = SANDBOX_BOUNDARY_SKIP | {sandbox.relative_to(ROOT).as_posix()}
+    listed = _git_modules(ROOT)
+    if listed is None:
+        print(_walk_note(ROOT))
+        return _walk_modules(ROOT, outside), (_walk_modules(sandbox) if sandbox.is_dir() else [])
+    importers = [py for py in listed if _in_scanned_folders(py, ROOT, outside)]
+    inside = [py for py in listed if py.is_relative_to(sandbox) and _in_scanned_folders(py, sandbox, frozenset())]
+    return importers, inside
+
+
+def _boundary_hits(files: list[Path], module: str, rule: str) -> tuple[dict[str, list[int]], list[str]]:
+    detector = functools.partial(module_import_lines, module=module)
+    return _scan(files, detector, re.compile(rf"\b{module}\b"), rule)
+
+
+def _boundary_messages(rule: str, hits: dict[str, list[int]], fix: str) -> list[str]:
+    return [
+        f"[{rule}] {rel}:{line} {_EM_DASH} {fix}"
+        for rel, lines in sorted(hits.items())
+        if rel not in BASELINE_PIPELINE_SANDBOX_IMPORTS
+        for line in lines
+    ]
+
+
+def _pipeline_sandbox_boundary() -> tuple[list[str], list[str]]:
+    rule = "pipeline-sandbox-boundary"
+    sandbox = ROOT / "pipeline_sandbox"
+    importers, sandbox_files = _boundary_files(sandbox)
+    inward, inward_errors = _boundary_hits(importers, "pipeline_sandbox", rule)
+    outward, outward_errors = _boundary_hits(sandbox_files, "pipeline", rule)
+    violations = (
+        _empty_scan(rule, (ROOT,), importers)
+        + _empty_scan(rule, (sandbox,), sandbox_files)
+        + inward_errors
+        + outward_errors
+        + _boundary_messages(rule, inward, _SANDBOX_INWARD_FIX)
+        + _boundary_messages(rule, outward, _SANDBOX_OUTWARD_FIX)
+    )
+    stale = [
+        f"[{rule}] {rel} no longer offends {_EM_DASH} remove it from BASELINE_PIPELINE_SANDBOX_IMPORTS"
+        for rel in sorted(BASELINE_PIPELINE_SANDBOX_IMPORTS - set(inward) - set(outward))
+    ]
+    return violations, stale
+
+
+NEW_RULE_CHECKS = (
+    _adhoc_duckdb_connect,
+    _extractors_without_tests,
+    _pandas_in_core,
+    _pandas_calls_in_core,
+    _inline_style,
+    _custom_js,
+    _fuzzy_name_matching,
+)
+
+
+def _extractor_files() -> list[Path]:
+    """The files the EXTRACTOR_RULES read: each extractor root's top-level *.py except __init__.py."""
+    return [py for exdir in EXTRACTOR_DIRS for py in sorted(exdir.glob("*.py")) if py.name != "__init__.py"]
+
+
+def _regex_offenders(regex: re.Pattern[str], files: list[Path]) -> dict[str, str]:
+    """{file name: repo path} for each extractor whose source matches `regex` (a later dir wins a name clash)."""
+    offender_paths: dict[str, str] = {}
+    for py in files:
+        if regex.search(py.read_text(encoding="utf-8", errors="replace")):
+            offender_paths[py.name] = py.relative_to(ROOT).as_posix()
+    return offender_paths
+
+
+def _extractor_rules() -> tuple[list[str], list[str]]:
+    """The EXTRACTOR_RULES file-set ratchets: (violations, stale baseline notes)."""
+    files = _extractor_files()
+    # Both extractor roots must exist and hold files, so a moved root cannot leave these rules unseen.
+    violations: list[str] = _empty_scan("extractor-rules", tuple(EXTRACTOR_DIRS), files)
+    stale: list[str] = []
     for rule, regex, baseline, fix in EXTRACTOR_RULES:
-        offenders = set()
-        offender_paths: dict[str, str] = {}
-        for exdir in EXTRACTOR_DIRS:
-            for py in sorted(exdir.glob("*.py")):
-                if py.name == "__init__.py":
-                    continue
-                if regex.search(py.read_text(encoding="utf-8", errors="replace")):
-                    offenders.add(py.name)
-                    offender_paths[py.name] = py.relative_to(ROOT).as_posix()
-        for name in sorted(offenders - baseline):
-            violations.append(f"[{rule}] {offender_paths[name]} — {fix}")
-        for name in sorted(baseline - offenders):
-            stale_baseline.append(f"[{rule}] {name} no longer offends — remove it from the baseline (ratchet down)")
+        offender_paths = _regex_offenders(regex, files)
+        offenders = set(offender_paths)
+        violations.extend(f"[{rule}] {offender_paths[name]} — {fix}" for name in sorted(offenders - baseline))
+        stale.extend(
+            f"[{rule}] {name} no longer offends — remove it from the baseline (ratchet down)"
+            for name in sorted(baseline - offenders)
+        )
+    return violations, stale
 
+
+def _page_violations() -> list[str]:
+    """Retired formatters re-defined in a page, and page entry functions missing @dt_page."""
+    violations: list[str] = []
     # rglob: page packages (e.g. pages_code/procurement/) keep their entry function
     # and formatter hygiene in submodules — a flat glob would silently stop checking them.
     for py in sorted(PAGES.rglob("*.py")):
@@ -697,7 +1460,12 @@ def main() -> int:
                 f"`{m.group(0).strip()}` re-defines a ui.format canonical; import it instead"
             )
         violations.extend(f"[missing-dt-page] utility/pages_code/{v}" for v in _page_entry_missing_dt_page(source, py))
+    return violations
 
+
+def main() -> int:
+    violations, stale_baseline = _extractor_rules()
+    violations.extend(_page_violations())
     violations.extend(f"[rule-file-jargon] {v}" for v in _rule_file_jargon())
     violations.extend(f"[largest-file-ratchet] {v}" for v in _largest_file_ratchet())
     violations.extend(f"[extraction-quality] {v}" for v in _extraction_quality_reports())
@@ -708,6 +1476,12 @@ def main() -> int:
     api_violations, api_stale = _streamlit_api_compliance()
     violations.extend(api_violations)
     stale_baseline.extend(api_stale)
+    # R21 is not in NEW_RULE_CHECKS: its first scan root is the repository itself, which the shared
+    # missing-root tests for those rules cannot remove.
+    for check in (*NEW_RULE_CHECKS, _pipeline_sandbox_boundary):
+        new_violations, new_stale = check()
+        violations.extend(new_violations)
+        stale_baseline.extend(new_stale)
 
     for note in stale_baseline:
         print(f"NOTE  {note}")
