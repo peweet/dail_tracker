@@ -703,7 +703,7 @@ def untracked_files(root: Path) -> tuple[str, ...] | None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").partition("\n")[0])
     parser.add_argument("--root", type=Path, default=ROOT, help="repository root (default: this checkout)")
     parser.add_argument("--rule", action="append", choices=RULES, help="run only this rule (repeatable)")
     parser.add_argument("--json", action="store_true", help="print the report as JSON")

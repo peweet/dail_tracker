@@ -747,8 +747,8 @@ def _dotted(node: ast.AST) -> str:
     return ""
 
 
-def _string_constants(tree: ast.AST) -> list[ast.Constant]:
-    """Every str literal (f-string parts included) except docstrings."""
+def _string_constants(tree: ast.AST) -> list[tuple[int, str]]:
+    """(line, text) of every str literal (f-string parts included) except docstrings."""
     docstrings: set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.body:
@@ -756,7 +756,7 @@ def _string_constants(tree: ast.AST) -> list[ast.Constant]:
             if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
                 docstrings.add(id(first.value))
     return [
-        node
+        (node.lineno, node.value)
         for node in ast.walk(tree)
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings
     ]
@@ -1096,7 +1096,7 @@ BASELINE_INLINE_STYLE: dict[str, int] = {
 def inline_style_lines(source: str) -> list[int]:
     """One entry per inline style= attribute inside a string literal (docstrings excluded)."""
     tree = _parse(source)
-    return sorted(node.lineno for node in _string_constants(tree) for _ in RE_INLINE_STYLE.finditer(node.value))
+    return sorted(line for line, text in _string_constants(tree) for _ in RE_INLINE_STYLE.finditer(text))
 
 
 def _inline_style() -> tuple[list[str], list[str]]:
@@ -1128,7 +1128,7 @@ RE_SCRIPT_TAG = re.compile(r"<script\b", re.IGNORECASE)
 
 def custom_js_lines(source: str) -> list[int]:
     tree = _parse(source)
-    lines = [node.lineno for node in _string_constants(tree) if RE_SCRIPT_TAG.search(node.value)]
+    lines = [line for line, text in _string_constants(tree) if RE_SCRIPT_TAG.search(text)]
     modules, funcs = _import_aliases(tree, "streamlit.components.v1", {"html"})
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -1204,7 +1204,7 @@ BASELINE_FUZZY_NAME_MATCH: dict[str, int] = {
 def fuzzy_match_lines(source: str) -> list[int]:
     tree = _parse(source)
     modules, funcs = _import_aliases(tree, "difflib", {"get_close_matches", "SequenceMatcher"})
-    lines = [node.lineno for node in _string_constants(tree) if RE_SQL_SIMILARITY.search(node.value)]
+    lines = [line for line, text in _string_constants(tree) if RE_SQL_SIMILARITY.search(text)]
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             func = node.func
@@ -1296,7 +1296,8 @@ def module_import_lines(source: str, module: str) -> list[int]:
     return sorted(
         node.lineno
         for node in ast.walk(tree)
-        if any(name == module or name.startswith(module + ".") for name in _imported_names(node))
+        if isinstance(node, (ast.Import, ast.ImportFrom, ast.Call))  # the only nodes _imported_names reads
+        and any(name == module or name.startswith(module + ".") for name in _imported_names(node))
     )
 
 

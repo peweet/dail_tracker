@@ -795,7 +795,7 @@ def _later_statements(units: list[ast.AST], firsts: dict[str, ast.AST]) -> dict[
     it (see _touched_name), so `BASELINE_X |= {...}` or a rebinding inside an `if` is part of its value."""
     found: dict[str, list[str]] = {name: [] for name in firsts}
     for unit in units:
-        touched = {_touched_name(node) for node in ast.walk(unit)} & firsts.keys()
+        touched = firsts.keys() & {_touched_name(node) for node in ast.walk(unit)}
         for name in sorted(touched):
             if firsts[name] is not unit:
                 found[name].append(_dump(unit))
@@ -910,7 +910,11 @@ def registry_constant(source: str, name: str) -> dict[str, frozenset[str]] | Non
             if bound != name or not isinstance(value, ast.Dict) or None in value.keys:
                 continue
             try:
-                return {ast.literal_eval(k): _set_literal(v) for k, v in zip(value.keys, value.values, strict=True)}
+                return {
+                    ast.literal_eval(k): _set_literal(v)
+                    for k, v in zip(value.keys, value.values, strict=True)
+                    if k is not None  # never None here (checked above); states it for the type checker
+                }
             except (ValueError, TypeError, SyntaxError):
                 return None
     return None

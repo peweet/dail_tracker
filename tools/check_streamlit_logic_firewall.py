@@ -481,7 +481,9 @@ class _Visitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_JoinedStr(self, node: ast.JoinedStr) -> None:  # noqa: N802
-        literal_parts = [part.value for part in node.values if isinstance(part, ast.Constant)]
+        literal_parts = [
+            part.value for part in node.values if isinstance(part, ast.Constant) and isinstance(part.value, str)
+        ]
         self._report_assembled(node, _rendered(node), literal_parts)
         self.generic_visit(node)
 
