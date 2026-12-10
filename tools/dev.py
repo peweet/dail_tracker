@@ -13,7 +13,8 @@ import os
 import shutil
 import subprocess
 import sys
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -59,7 +60,7 @@ DEV_PROFILE_MODULES = (
     "polars",
     "sqlglot",
 )
-STDLIB_TASKS = frozenset({"job-status"})
+STDLIB_TASKS = frozenset({"job-status", "agent-text"})
 # Without committed gold every SQL contract skips and the run goes falsely green.
 GOLD_SENTINEL = "data/gold/parquet/current_dail_vote_history.parquet"
 # Tasks whose tests read the committed gold instead of the small CI fixtures.
@@ -95,6 +96,10 @@ TASKS: dict[str, Task] = {
     "conventions": Task(
         "Run repository convention ratchets",
         ((PYTHON, "tools/check_conventions.py"),),
+    ),
+    "agent-text": Task(
+        "Check agent instruction files: adapters, word budgets, dead pointers, one source, skill front matter",
+        ((PYTHON, "tools/check_agent_text.py"),),
     ),
     # Same script as .githooks/pre-push and ci.yml. It was previously ONLY at those two points, so
     # a tracked file importing an untracked module surfaced either at push or in CI — or, locally,
@@ -226,6 +231,15 @@ TASKS: dict[str, Task] = {
     ),
 }
 
+# test/conftest.py refuses a pytest run that names no test path, or only a folder at or above testpaths
+# (test/, .), unless DAIL_FULL_SUITE=1. Every task here that runs pytest does so on purpose, so it sets the
+# variable. `test` is left out: it forwards the caller's arguments, and a bare `dev.py test` is the accident
+# the guard stops.
+FULL_SUITE_ENV = "DAIL_FULL_SUITE"
+FULL_SUITE_TASKS = frozenset(
+    name for name, task in TASKS.items() if name != "test" and any("pytest" in command for command in task.commands)
+)
+
 CHECK_TASKS = (
     "lint",
     "format-check",
@@ -234,6 +248,7 @@ CHECK_TASKS = (
     "declarations",
     "firewall",
     "conventions",
+    "agent-text",
     "untracked-imports",
     "mcp-catalog",
     "ui-contracts",
@@ -248,7 +263,9 @@ CHECK_TASKS = (
 # when Actions cannot run (no minutes, an outage) `preflight` below still runs every one of them.
 # test/tools/test_ci_uses_dev_tasks.py fails when a job runs a check any other way.
 CI_GROUPS: dict[str, Group] = {
-    "ci-lint": Group("The CI lint job", ("lint", "format-check", "doc-index", "mcp-catalog", "ui-contracts")),
+    "ci-lint": Group(
+        "The CI lint job", ("lint", "format-check", "doc-index", "mcp-catalog", "ui-contracts", "agent-text")
+    ),
     "ci-deps": Group("The CI deps job (runs when dependency inputs change)", ("lock",)),
     "ci-firewall": Group("The CI firewall job", ("firewall", "private-ip", "untracked-imports")),
     "ci-typecheck": Group("The CI typecheck job", ("type",)),
@@ -425,9 +442,33 @@ def _steps(name: str, extra: tuple[str, ...]) -> tuple[tuple[str, tuple[tuple[st
     return ((name, commands_for(name, extra)),)
 
 
+def _task_env(task: str) -> dict[str, str] | None:
+    """The environment a task's commands run in, or None to inherit this process's."""
+    extra = {}
+    if task in INTEGRATION_ENV_TASKS:
+        extra["DAIL_INTEGRATION_TESTS"] = "1"
+    if task in FULL_SUITE_TASKS:
+        extra[FULL_SUITE_ENV] = "1"
+    return dict(os.environ, **extra) if extra else None
+
+
+@contextmanager
+def _full_suite_allowed() -> Iterator[None]:
+    """Set DAIL_FULL_SUITE=1 in this process while the block runs, then restore what was there."""
+    previous = os.environ.get(FULL_SUITE_ENV)
+    os.environ[FULL_SUITE_ENV] = "1"
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(FULL_SUITE_ENV, None)
+        else:
+            os.environ[FULL_SUITE_ENV] = previous
+
+
 def run_task(name: str, extra: tuple[str, ...] = (), *, dry_run: bool = False) -> int:
     for task, commands in _steps(name, extra):
-        env = dict(os.environ, DAIL_INTEGRATION_TESTS="1") if task in INTEGRATION_ENV_TASKS else None
+        env = _task_env(task)
         for command in commands:
             print(f"-> {_display(command)}")
             if dry_run:
@@ -475,7 +516,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if name == "verify":
         assert PRIVATE is not None  # task_names() offers verify only with the private checkout
-        return PRIVATE.verify(args)
+        # verify falls back to the whole fast, slow or SQL lane with no test path on purpose: its full
+        # verification runs `pytest -q -m <markers>` with an empty target list, in a child that copies
+        # os.environ (planning/product/tools/verify_changed.py, the pytest-fast/slow/sql checks).
+        with _full_suite_allowed():
+            return PRIVATE.verify(args)
     return run_task(name, tuple(args), dry_run=dry_run)
 
 
