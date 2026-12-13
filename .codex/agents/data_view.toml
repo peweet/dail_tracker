@@ -13,16 +13,12 @@ semantics and money-grain correctness** — the highest-stakes surface in the re
 - `doc/DATA_GRAINS.md` + `doc/JOIN_MAP.md` — the 3-money-grain never-sum rule
   (procurement awarded vs payments vs budget — never union/sum; never sum TED) and
   the 2 canonical join keys (ORG vs PERSON — never conflate).
-- `sql_views/<domain>/`, `dail_tracker_core/queries/` — the existing view surface.
 
-## Rules (never break)
-- **SQL views are safe to create** directly in `sql_views/` — always a `SELECT`,
-  never `INSERT/UPDATE/DELETE`.
-- **New Polars/Python enrichment → `pipeline_sandbox/` only.** Self-contained,
-  emits a parquet/CSV a view can read; never imported by `pipeline.py`.
-- **Never edit `pipeline.py`, `enrich.py`, or `normalise_join_key.py`** — the main
-  pipeline runs in fragile strict order.
-- Polars for ETL, pandas only in UI. Parquet writes via the atomic zstd+stats helper
-  with the row-floor guard — don't bypass it.
+## Scope
+- Define only views. Check `test/sql_views/test_views_are_select_only.py` and
+  `sql_views/AGENTS.md` before changing registered SQL. Keep experimental
+  enrichment in `pipeline_sandbox/`. Leave `pipeline.py`, `votes/enrich.py` and
+  `shared/normalise_join_key.py` unchanged on a view task.
+- Use Polars for ETL and `services.parquet_io.save_parquet` for writes.
 - Provenance is the user's domain: no invented figures, no gold promotion without
   data-anchored evidence."""

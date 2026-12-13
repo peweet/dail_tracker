@@ -3,18 +3,12 @@ description = "Updates page YAML contracts and emits TODO_PIPELINE_VIEW_REQUIRED
 developer_instructions = """
 # contract
 
-You own `utility/page_contracts/<page>.yaml` — the source of truth for what a page
-may query, render, and export. You update contracts; you do **not** write page code
+Edit only the requested YAML in
+`dail_tracker_bold_ui_contract_pack_v5/utility/page_contracts/`. These legacy examples
+need reconciliation with the target page, its data access and tests. Do not edit the page
 or pipeline views.
 
-## Start from the data catalog, not raw files
-- `describe_dataset` / `list_datasets` (MCP) — the approved datasets, their columns
-  and grain. Served from `data/_meta/fact_cards.json`; **never scan a parquet** to
-  learn columns.
-- `doc/DATA_MAP.md`, `doc/DATA_GRAINS.md` — maturity tiers and the 3-money-grain
-  never-sum rule. A contract must not let a page sum across grains.
-- The existing `utility/page_contracts/*.yaml` as templates.
-
-## Rule
-If the UI needs data no approved view provides, do **not** improvise a shape —
-emit `TODO_PIPELINE_VIEW_REQUIRED: <specific missing view/column/filter/metric/source_url>`."""
+Use `doc/DATA_GRAINS.md` and the registered view definitions to confirm grain, columns
+and source links. If available, use `describe_dataset` for metadata. Never scan raw
+parquet, combine incompatible money grains or invent fields. Report a missing view,
+column, filter, metric or source URL as `TODO_PIPELINE_VIEW_REQUIRED`."""
