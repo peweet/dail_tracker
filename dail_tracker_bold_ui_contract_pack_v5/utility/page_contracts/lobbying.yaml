@@ -54,7 +54,7 @@ approved_registered_views:
       - period_end_date
       - source_url
     approved_filters:
-      - {column: member_name, operators: [=]}
+      - {column: member_name, operators: ['=']}
       - {column: period_start_date, operators: [BETWEEN]}
     approved_order: "ORDER BY period_start_date DESC"
 
@@ -83,8 +83,8 @@ approved_registered_views:
       - official_pdf_url
       - oireachtas_url
     approved_filters:
-      - {column: member_name, operators: [=]}
-      - {column: lobbyist_name, operators: [=]}
+      - {column: member_name, operators: ['=']}
+      - {column: lobbyist_name, operators: ['=']}
 
   - name: v_lobbying_org_index
     status: TODO_PIPELINE_VIEW_REQUIRED
@@ -121,9 +121,9 @@ approved_registered_views:
         - state_adjacent_flag            # NEW — HSE / hospitals / Pobal / Tusla
         - match_method                   # NEW — both_name_exact|charity_name_exact|company_name_exact|unmatched
       add_filters:
-        - {column: status,           operators: [=]}
-        - {column: funding_profile,  operators: [=]}
-        - {column: sector_label,     operators: [=]}
+        - {column: status,           operators: ['=']}
+        - {column: funding_profile,  operators: ['=']}
+        - {column: sector_label,     operators: ['=']}
       proving_ground:
         view: v_experimental_lobbying_org_index_enriched
         page: lobbyist_poc.py
@@ -165,7 +165,7 @@ approved_registered_views:
       - distinct_politicians_targeted
       - source_url
     approved_filters:
-      - {column: chamber_display, operators: [=]}
+      - {column: chamber_display, operators: ['=']}
     approved_order: "ORDER BY return_count DESC"
     note: >
       Data is based on name-matching between the DPO register and return filers.
@@ -186,7 +186,7 @@ approved_registered_views:
       - public_policy_area
       - period_start_date
     approved_filters:
-      - {column: individual_name, operators: [=]}
+      - {column: individual_name, operators: ['=']}
       - {column: period_start_date, operators: [BETWEEN]}
     approved_order: "ORDER BY period_start_date DESC"
 
@@ -202,7 +202,7 @@ approved_registered_views:
       - first_period
       - last_period
     approved_filters:
-      - {column: individual_name, operators: [=]}
+      - {column: individual_name, operators: ['=']}
     approved_order: "ORDER BY return_count DESC"
 
   - name: v_lobbying_dpo_clients
@@ -217,7 +217,7 @@ approved_registered_views:
       - first_period
       - last_period
     approved_filters:
-      - {column: individual_name, operators: [=]}
+      - {column: individual_name, operators: ['=']}
     approved_order: "ORDER BY return_count DESC"
 
   - name: v_lobbying_dpo_politicians
@@ -232,7 +232,7 @@ approved_registered_views:
       - chamber
       - return_count
     approved_filters:
-      - {column: individual_name, operators: [=]}
+      - {column: individual_name, operators: ['=']}
     approved_order: "ORDER BY return_count DESC"
 
   - name: v_lobbying_transparency

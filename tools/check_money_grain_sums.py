@@ -18,16 +18,10 @@ What deliberately does NOT fail:
     views (procurement_afs_vs_po_coverage) are the sanctioned pattern: compare
     side by side, never add together. These are printed as NOTEs for visibility.
 
-Known limits (v1, stated per the no-silent-caps rule):
-  * alias->source mapping is file-global, not per-scope — two subqueries reusing
-    one alias for different-grain sources would confuse attribution (none exist
-    today; the zero baseline holds under this approximation);
-  * SUM over a column of a referenced VIEW is attributed via that view's
-    transitive grain set only when the set is unambiguous (single-grain).
-
-Grain map comes from data/_meta/fact_cards.json (``money_grain``) — the same
-single source of truth the metadata tests already assert against. Needs sqlglot
-(the mcp extra); exits SKIP when absent, and the pytest wrapper skips too.
+Track aliases per query scope and propagate facts through CTEs and declared views.
+This also checks additions of aggregate totals and SUM over named TED notice values.
+Ambiguous multi-grain projections, renamed notice columns and dynamic SQL still
+need review. The SQLGlot dependency is in the mcp extra.
 
 Run:  ./.venv/Scripts/python tools/check_money_grain_sums.py
 Also runs in the fast pytest suite via test/tools/test_money_grain_sums.py.
@@ -58,77 +52,154 @@ def _stem_of(path_literal: str) -> str:
     return name
 
 
-def analyse(sql_text: str, view_name: str, grain_map: dict[str, str], view_grains: dict[str, set[str]]):
-    """Returns (violations, grains_touched) for one view body."""
-    import sqlglot
+# Notice datasets lacking a money_grain in the current fact cards still carry
+# explicitly non-additive notice values. Other fields (e.g. counts) remain usable.
+NOTICE_SOURCES = {"ted_ie_awards": "ted", "ted_ie_winner_history": "ted", "ted_ie_tenders": "ted_estimate"}
+NOTICE_COLUMNS = {"award_value_eur", "estimated_value_eur"}
+
+
+def _audit(statement, view_name, grain_map, view_grains, view_columns):
     from sqlglot import exp
+    from sqlglot.optimizer.scope import Scope, find_all_in_scope, traverse_scope
 
+    grains = NOTICE_SOURCES | grain_map
     violations: list[str] = []
-    try:
-        statements = sqlglot.parse(sql_text, read="duckdb")
-    except sqlglot.errors.ParseError as e:  # a view we can't parse is a visibility gap, not a pass
-        return [f"{view_name}: sqlglot could not parse the view ({str(e).splitlines()[0]}) — check it by hand"], set()
+    touched: set[str] = set()
+    resolved: dict[Scope, set[str]] = {}
 
-    # alias/name -> grain set, file-global (see docstring limit note)
-    source_grains: dict[str, set[str]] = {}
-    grains_touched: set[str] = set()
-
-    def grains_for_table(node) -> set[str]:
-        # read_parquet('...') appears as an anonymous/table function inside FROM
-        for lit in node.find_all(exp.Literal):
-            if lit.is_string:
-                g = grain_map.get(_stem_of(lit.this))
-                if g:
-                    return {g}
-        name = (node.name or "").lower()
-        if name in grain_map:
-            return {grain_map[name]}
+    def provenance(source):
+        if isinstance(source, Scope):
+            return resolved.get(source, set())
+        if not isinstance(source, exp.Table):
+            return set()
+        name = (source.name or "").lower()
+        if name in grains:
+            return {grains[name]}
         if name in view_grains:
-            return set(view_grains[name])
-        return set()
+            return view_grains[name]
+        stems = {_stem_of(lit.this) for lit in source.find_all(exp.Literal) if lit.is_string}
+        return {grains[stem] for stem in stems if stem in grains}
 
-    for stmt in statements:
-        if stmt is None:
+    # Each UNION output slot keeps its own lineage. Directory keys and
+    # non-monetary attributes are identified by input column, never output alias.
+    directory_columns = {
+        "council",
+        "supplier",
+        "supplier_norm",
+        "supplier_normalised",
+        "contracting_authority",
+        "cpv_description",
+        "cpv_code",
+        "publisher_name",
+        "n_payments",
+        "n_publishers",
+        "n_awards",
+        "n_suppliers",
+        "n_authorities",
+        "company_num",
+        "on_lobbying_register",
+        "realisation_tier",
+    }
+    slots: dict[Scope, list[set[str]]] = {}
+
+    def source_columns(source):
+        if isinstance(source, Scope):
+            return dict(zip(source.expression.named_selects, slots.get(source, []), strict=False))
+        return view_columns.get((source.name or "").lower(), {})
+
+    def column_grains(col, sources, columns):
+        alias = col.table.lower() if col.table else next(iter(sources), "") if len(sources) == 1 else None
+        if alias is None:
+            return set().union(*sources.values())
+        return columns.get(alias, {}).get(col.name.lower(), sources.get(alias, set()))
+
+    def projection(item, sources, columns):
+        if isinstance(item, exp.Alias):
+            item = item.this
+        if isinstance(item, exp.Column) and item.name.lower() in directory_columns:
+            return set()
+        if item.is_star:
+            return set().union(*sources.values())
+        result = set()
+        for col in find_all_in_scope(item, exp.Column):
+            result.update(column_grains(col, sources, columns))
+        return result
+
+    for scope in traverse_scope(statement):
+        if scope.union_scopes:
+            left, right = map(provenance, scope.union_scopes)
+            resolved[scope] = left | right
+            first, second = (slots.get(child, []) for child in scope.union_scopes)
+            if not first or len(first) != len(second) or scope.expression.args.get("by_name"):
+                first, second = [left], [right]
+            pairs = list(zip(first, second, strict=True))
+            slots[scope] = [a | b for a, b in pairs]
+            if isinstance(scope.expression, exp.Union) and any(a and b and a != b for a, b in pairs):
+                violations.append(f"{view_name}: UNION mixes money grains {sorted(left)} vs {sorted(right)}")
             continue
-        for table in stmt.find_all(exp.Table):
-            g = grains_for_table(table)
-            if not g:
-                continue
-            grains_touched |= g
-            alias = (table.alias or table.name or "").lower()
-            if alias:
-                source_grains.setdefault(alias, set()).update(g)
+        sources = {alias.lower(): provenance(src) for alias, (_, src) in scope.selected_sources.items()}
+        columns = {alias.lower(): source_columns(src) for alias, (_, src) in scope.selected_sources.items()}
+        slots[scope] = (
+            [projection(item, sources, columns) for item in scope.expression.selects]
+            if isinstance(scope.expression, exp.Select)
+            else []
+        )
+        resolved[scope] = set().union(*sources.values())
+        touched.update(resolved[scope])
 
-        # UNION sides must not mix grains
-        for union in stmt.find_all(exp.Union):
-            sides = []
-            for side in (union.left, union.right):
-                side_g: set[str] = set()
-                for table in side.find_all(exp.Table):
-                    side_g |= grains_for_table(table)
-                sides.append(side_g)
-            left, right = sides
-            if left and right and left != right:
-                violations.append(
-                    f"{view_name}: UNION mixes money grains {sorted(left)} vs {sorted(right)} — "
-                    f"the grains are different money and never union (never-break rule)"
-                )
+        def sum_grains(func, sources=sources, columns=columns):
+            found = set()
+            for col in find_all_in_scope(func.this, exp.Column):
+                source = column_grains(col, sources, columns)
+                if len(source) == 1:
+                    found.update(source)
+            return found
 
-        # a single SUM must not draw columns from >=2 grains
-        for func in stmt.find_all(exp.Sum):
-            arg_grains: set[str] = set()
-            for col in func.find_all(exp.Column):
-                qual = (col.table or "").lower()
-                g = source_grains.get(qual, set())
-                if len(g) == 1:  # ambiguous (multi-grain view source) stays unattributed, see docstring
-                    arg_grains |= g
-            if len(arg_grains) >= 2:
-                violations.append(
-                    f"{view_name}: SUM() draws columns from money grains {sorted(arg_grains)} — "
-                    f"never sum across grains (never-break rule)"
-                )
+        for func in scope.find_all(exp.Sum):
+            involved = sum_grains(func)
+            if len(involved) >= 2:
+                violations.append(f"{view_name}: SUM() draws columns from money grains {sorted(involved)}")
+            if involved & {"ted", "ted_estimate"}:
+                for col in find_all_in_scope(func.this, exp.Column):
+                    # An amount used only in the predicate of a conditional count adds no money.
+                    conditional = col.find_ancestor(exp.If)
+                    if conditional is not None and conditional in func.walk() and col in conditional.this.walk():
+                        continue
+                    if col.name.lower() not in NOTICE_COLUMNS:
+                        continue
+                    if col.table and not sources.get(col.table.lower(), set()) & {"ted", "ted_estimate"}:
+                        continue
+                    violations.append(f"{view_name}: SUM() of non-additive TED notice value {col.name}")
+        for add in scope.find_all(exp.Add):
+            parts = [sum_grains(func) for func in find_all_in_scope(add, exp.Sum)]
+            if len(parts) > 1 and len(set().union(*parts)) > 1:
+                violations.append(f"{view_name}: adding SUMs across money grains")
+    outputs = {}
+    for scope, fields in slots.items():
+        if scope.is_root:
+            for field, origins in zip(scope.expression.named_selects, fields, strict=False):
+                outputs.setdefault(field.lower(), set()).update(origins)
+    return violations, touched, outputs
 
-    return violations, grains_touched
+
+def _parse(sql_text, view_name):
+    import sqlglot
+
+    try:
+        return [s for s in sqlglot.parse(sql_text, read="duckdb") if s is not None], []
+    except sqlglot.errors.ParseError as error:
+        return [], [f"{view_name}: sqlglot could not parse the view ({str(error).splitlines()[0]})"]
+
+
+def analyse(sql_text: str, view_name: str, grain_map: dict[str, str], view_grains: dict[str, set[str]]):
+    """Return violations and the grains touched by one SQL input."""
+    statements, errors = _parse(sql_text, view_name)
+    touched = set()
+    for stmt in statements:
+        findings, observed, _ = _audit(stmt, view_name, grain_map, view_grains, {})
+        errors.extend(findings)
+        touched.update(observed)
+    return errors, touched
 
 
 def main() -> int:
@@ -144,28 +215,48 @@ def main() -> int:
     grain_map = load_grain_map()
     files = sorted(SQL_VIEWS.rglob("*.sql"))
 
-    # Pass 1+2: propagate grain sets through view->view references to fixpoint,
-    # so a view over a cross-grain view still counts as touching both grains.
-    view_grains: dict[str, set[str]] = {f.stem.lower(): set() for f in files}
-    texts = {f: f.read_text(encoding="utf-8", errors="replace") for f in files}
-    for _ in range(4):  # dependency chains are shallow; fixpoint in practice
-        changed = False
-        for f in files:
-            _, touched = analyse(texts[f], f.stem, grain_map, view_grains)
-            if touched - view_grains[f.stem.lower()]:
-                view_grains[f.stem.lower()] |= touched
-                changed = True
-        if not changed:
-            break
+    # Resolve actual CREATE VIEW names independently of filenames. Every update
+    # adds a known grain, so this reaches a fixed point even for cyclic references.
+    from sqlglot import exp
 
     violations: list[str] = []
     notes: list[str] = []
-    for f in files:
-        v, touched = analyse(texts[f], f.relative_to(ROOT).as_posix(), grain_map, view_grains)
-        violations.extend(v)
-        if len(touched) >= 2 and not v:
-            notes.append(f"{f.relative_to(ROOT).as_posix()} touches grains {sorted(touched)} (comparison-only — OK)")
+    statements = []
+    view_grains: dict[str, set[str]] = {}
+    view_columns: dict[str, dict[str, set[str]]] = {}
+    for path in files:
+        label = path.relative_to(ROOT).as_posix()
+        parsed, errors = _parse(path.read_text(encoding="utf-8"), label)
+        violations.extend(errors)
+        for stmt in parsed:
+            name = None
+            if isinstance(stmt, exp.Create) and stmt.kind == "VIEW":
+                table = stmt.this.this if isinstance(stmt.this, exp.Schema) else stmt.this
+                name = table.name.lower()
+                view_grains.setdefault(name, set())
+                view_columns[name] = {field.lower(): set() for field in stmt.expression.named_selects}
+            statements.append((label, stmt, name))
+    while True:
+        changed = False
+        for label, stmt, name in statements:
+            if name:
+                _, touched, fields = _audit(stmt, label, grain_map, view_grains, view_columns)
+                for field, origins in fields.items():
+                    known = view_columns[name].setdefault(field, set())
+                    if origins - known:
+                        known.update(origins)
+                        changed = True
+                if touched - view_grains[name]:
+                    view_grains[name].update(touched)
+                    changed = True
+        if not changed:
+            break
 
+    for label, stmt, _ in statements:
+        findings, touched, _ = _audit(stmt, label, grain_map, view_grains, view_columns)
+        violations.extend(findings)
+        if len(touched) >= 2 and not findings:
+            notes.append(f"{label} touches grains {sorted(touched)} (check comparison)")
     for n in notes:
         print(f"NOTE  {n}")
     if violations:
@@ -173,7 +264,7 @@ def main() -> int:
             print(f"FAIL  {v}")
         print(f"\nFAIL — {len(violations)} money-grain violation(s).")
         return 1
-    print(f"OK — no cross-grain SUM/UNION in {len(files)} views ({len(notes)} sanctioned comparison view(s) noted).")
+    print(f"OK — no cross-grain SUM/UNION in {len(files)} views ({len(notes)} comparison candidate(s) noted).")
     return 0
 
 

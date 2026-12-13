@@ -57,10 +57,10 @@ approved_registered_views:
       - match_method               # both_name_exact | charity_name_exact | company_name_exact | unmatched
       - flags                      # VARCHAR[] — stable IDs; UI labels in lobbyist_poc.py:_FLAG_LABELS
     approved_filters:
-      - {column: status,           operators: [=]}
-      - {column: funding_profile,  operators: [=]}
+      - {column: status,           operators: ['=']}
+      - {column: funding_profile,  operators: ['=']}
       - {column: state_adjacent_flag, operators: [IS_DISTINCT_FROM]}
-      - {column: lobbyist_name,    operators: [=]}     # Stage 2 single-row hero
+      - {column: lobbyist_name,    operators: ['=']}     # Stage 2 single-row hero
       - {column: flags,            operators: [LEN_GT_0]}  # flagged_only filter
     approved_order: "ORDER BY return_count DESC"
     flag_ids_emitted:
@@ -109,8 +109,8 @@ approved_registered_views:
       - employees_band                  # ordinal text band — never numeric
       - volunteers_band                 # ordinal text band — never numeric
     approved_filters:
-      - {column: rcn,         operators: [=]}
-      - {column: period_year, operators: [=, BETWEEN]}
+      - {column: rcn,         operators: ['=']}
+      - {column: period_year, operators: ['=', BETWEEN]}
     approved_order: "ORDER BY period_year DESC"
 
   - name: v_lobbying_contact_detail
@@ -126,7 +126,7 @@ approved_registered_views:
       - public_policy_area
       - source_url
     approved_filters:
-      - {column: lobbyist_name,     operators: [=]}
+      - {column: lobbyist_name,     operators: ['=']}
       - {column: period_start_date, operators: [BETWEEN]}
     approved_order: "ORDER BY period_start_date DESC"
 
