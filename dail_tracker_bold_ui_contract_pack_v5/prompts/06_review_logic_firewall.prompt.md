@@ -18,7 +18,12 @@ Run if possible:
 
 ```powershell
 python tools/check_streamlit_logic_firewall.py utility/pages_code/<PAGE_FILE>.py
-python tools/check_contract_shape.py utility/page_contracts/<PAGE_ID>.yaml
+```
+
+For an existing legacy contract, substitute the page ID and run the shape check from the repository root.
+
+```powershell
+python dail_tracker_bold_ui_contract_pack_v5/tools/check_contract_shape.py dail_tracker_bold_ui_contract_pack_v5/utility/page_contracts/<PAGE_ID>.yaml
 ```
 
 Result contract:
