@@ -558,6 +558,50 @@ def test_t5_a_byte_order_mark_before_valid_front_matter_passes(tmp_path: Path) -
     assert gate.skill_front_matter_problem(quoted) is None
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        ".codex/agents/contract.toml",
+        ".github/prompts/page.prompt.md",
+        ".agents/skills/ui/SKILL.md",
+        "dail_tracker_bold_ui_contract_pack_v5/prompts/build.prompt.md",
+    ],
+)
+def test_t3_checks_prompts_roles_and_skills(tmp_path: Path, source: str) -> None:
+    tree = make_tree(
+        tmp_path,
+        {
+            "AGENTS.md": "rules\n",
+            source: (
+                "Use `doc/missing.md` and `utility/page_contracts/<page>.yaml`.\n"
+                "See `doc/guide.md`, `pack/pages/${input:page_id}.md` and `utility/pages/<PAGE_ID>.py`.\n"
+            ),
+            "doc/guide.md": "guide",
+            "utility/pages/live.py": "",
+            "pack/pages/live.md": "",
+        },
+    )
+    assert rendered(gate.run(tree, ("T3",), ALL_TASKS), "T3") == [
+        f"{source}:1: [T3] `doc/missing.md` {DEAD}",
+        f"{source}:1: [T3] `utility/page_contracts/` {DEAD}",
+    ]
+
+
+def test_ui_instructions_route_styles_to_the_stylesheet() -> None:
+    pack = _REPO / "dail_tracker_bold_ui_contract_pack_v5"
+    stylesheet = "utility/static/dailtracker.css"
+    assert (_REPO / stylesheet).is_file()
+    paths = [
+        pack / "AGENTS.md",
+        _REPO / ".codex/agents/streamlit_frontend.toml",
+        *pack.glob("prompts/*.prompt.md"),
+        *pack.glob("page_runbooks/*.md"),
+    ]
+    obsolete = ("utility/styles/base.css", "utility/shared_css.py")
+    assert not [path.name for path in paths if any(old in path.read_text(encoding="utf-8") for old in obsolete)]
+    assert stylesheet in (pack / "AGENTS.md").read_text(encoding="utf-8")
+
+
 # ── CLI and live tree ────────────────────────────────────────────────────────
 
 

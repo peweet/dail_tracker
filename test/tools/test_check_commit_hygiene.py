@@ -702,16 +702,10 @@ def test_registered_budgets_allowlists_and_exception_sets_are_baselines(path, ol
     [
         (
             "tools/check_agent_text.py",
-            '"dail_tracker_bold_ui_contract_pack_v5/AGENTS.md": 1283',
-            '"dail_tracker_bold_ui_contract_pack_v5/AGENTS.md": 2000',
+            "OVERSIZE_BASELINE: dict[str, int] = {}",
+            'OVERSIZE_BASELINE: dict[str, int] = {"sub/AGENTS.md": 300}',
             "OVERSIZE_BASELINE",
         ),
-        (
-            "tools/check_agent_text.py",
-            '    "dail_tracker_bold_ui_contract_pack_v5/AGENTS.md": 1283,\n',
-            '    "dail_tracker_bold_ui_contract_pack_v5/AGENTS.md": 1283,\n    "sub/AGENTS.md": 300,\n',
-            "OVERSIZE_BASELINE",
-        ),  # a new file in a per-file count baseline
         ("tools/check_agent_text.py", '    ".github/prompts": ".md",\n', "", "AGENT_FACING"),
         ("tools/check_agent_text.py", '"CLAUDE.md": "@AGENTS.md\\n"', '"CLAUDE.md": "see AGENTS.md\\n"', "ADAPTERS"),
         (
@@ -1032,17 +1026,18 @@ def test_the_registry_reads_back_from_this_file_with_literal_eval():
 @pytest.mark.parametrize(
     "new_text, expect",
     [
-        ('"dail_tracker_bold_ui_contract_pack_v5/AGENTS.md": 1200', False),
-        ('"dail_tracker_bold_ui_contract_pack_v5/AGENTS.md": 2000', True),
+        ('{"pack/AGENTS.md": 280}', False),
+        ('{"pack/AGENTS.md": 400}', True),
+        ('{"pack/AGENTS.md": 300, "sub/AGENTS.md": 300}', True),
     ],
 )
 def test_the_oversize_baseline_may_shrink_without_a_trailer(new_text, expect):
     path = "tools/check_agent_text.py"
-    source = _source(path)
-    moved = source.replace('"dail_tracker_bold_ui_contract_pack_v5/AGENTS.md": 1283', new_text, 1)
+    source = 'OVERSIZE_BASELINE: dict[str, int] = {"pack/AGENTS.md": 300}\n'
+    moved = source.replace('{"pack/AGENTS.md": 300}', new_text, 1)
     assert moved != source
     assert bool(hygiene.changed_baseline_constants(path, source, moved)) is expect
-    dropped = source.replace('    "dail_tracker_bold_ui_contract_pack_v5/AGENTS.md": 1283,\n', "", 1)
+    dropped = source.replace('{"pack/AGENTS.md": 300}', "{}", 1)
     assert dropped != source and hygiene.changed_baseline_constants(path, source, dropped) == []
 
 
@@ -1051,7 +1046,10 @@ def test_every_count_baseline_is_a_tracked_constant_of_files_and_numbers():
         found = hygiene.baseline_constants(path, _source(path))
         for name in sorted(names):
             assert name in found, f"{path}: {name} is not a baseline constant the hook reads"
-            assert found[name].counts, f"{path}: {name} is not a literal dict of files and int numbers"
+            if name == "OVERSIZE_BASELINE":
+                assert found[name].counts == {}, "all instruction files now fit their normal budgets"
+            else:
+                assert found[name].counts, f"{path}: {name} is not a literal dict of files and int numbers"
 
 
 @pytest.mark.parametrize("staged", ['ALLOWED_RAW = {"a.py"}\n', "x = 1\n"])

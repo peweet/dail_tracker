@@ -11,7 +11,7 @@ place an agent or its folders are named, so supporting another agent is one entr
     T2 budget         a root AGENTS.md stays within ROOT_MAX_WORDS, a nested one within
                       NESTED_MAX_WORDS, so the always-loaded text cannot grow back; a file listed
                       in OVERSIZE_BASELINE may hold up to its recorded count and no more
-    T3 dead pointers  every backticked repository path in an AGENTS.md, every path-like word
+    T3 dead pointers  in AGENTS.md and AGENT_FACING files, each backticked path or path-like word
                       inside a backticked command and every relative markdown link target
                       (inline, angle-bracket, image or reference definition, whatever its
                       extension) is tracked, or on disk untracked and not ignored (paths under
@@ -74,6 +74,8 @@ AGENT_FACING: dict[str, str] = {
     ".claude/rules": ".md",
     ".codex/agents": ".toml",
     ".github/prompts": ".md",
+    "dail_tracker_bold_ui_contract_pack_v5/prompts": ".md",
+    "dail_tracker_bold_ui_contract_pack_v5/page_runbooks": ".md",
 }
 SOURCE_NAME = "AGENTS.md"
 ROOT_MAX_WORDS = 900
@@ -81,11 +83,7 @@ NESTED_MAX_WORDS = 250
 # An AGENTS.md allowed over its normal budget: path -> the word count recorded for it. A listed file may hold up
 # to that count and no more, so it can shrink but never grow; once it fits the normal budget the tool asks for
 # the entry to be removed. Loosening this needs a Baseline-Change trailer (tools/check_commit_hygiene.py).
-OVERSIZE_BASELINE: dict[str, int] = {
-    # This UI contract pack ships its own instruction file as part of the pack. The migration commit that
-    # follows 2026-12-10 gives the pack's per-agent file this AGENTS.md name.
-    "dail_tracker_bold_ui_contract_pack_v5/AGENTS.md": 1283,
-}
+OVERSIZE_BASELINE: dict[str, int] = {}
 SHARED_BLOCK_WORDS = 12
 PRIVATE_ROOTS = ("planning/product/", "apps/public-signal/")
 PATH_EXTENSIONS = frozenset(
@@ -449,6 +447,10 @@ def _lines(text: str) -> Iterator[tuple[int, str, bool]]:
 def span_paths(span: str) -> list[str]:
     """The words of a backticked span to check as paths: the span itself when it is one path, else each word
     with a slash that ends in a known extension or a slash (`python tools/x.py --check` gives tools/x.py)."""
+    # A page name is supplied at runtime. Its fixed directory must already exist.
+    parent, _, name = span.rpartition("/")
+    if parent and name.startswith(("<page>", "<PAGE_ID>", "${input:page_id}")):
+        return [parent + "/"]
     if path_token(span) is not None:
         return [span]
     words = []
@@ -668,10 +670,12 @@ def run(tree: Tree, rules: tuple[str, ...] = RULES, tasks: TaskNames | None = No
         check_adapters(tree, report)
     if "T2" in rules:
         check_budget(texts, report)
-    if "T3" in rules:
-        check_pointers(tree, texts, tasks, report)
-    if "T4" in rules:
+    others = {}
+    if "T3" in rules or "T4" in rules:
         others = _read_all(tree, sorted(rel for rel in tree.tracked if is_agent_facing(rel)), report)
+    if "T3" in rules:
+        check_pointers(tree, texts | others, tasks, report)
+    if "T4" in rules:
         check_single_source(texts, others, report)
     if "T5" in rules:
         check_skills(tree, report)
