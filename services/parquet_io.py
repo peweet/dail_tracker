@@ -78,6 +78,34 @@ class RowFloorViolation(ValueError):
     """
 
 
+class ParquetCompressionError(ValueError):
+    """A staged Parquet artifact violated the repository ZSTD compression contract.
+
+    Raised before atomic publication so any previous good ``dest`` is left untouched
+    and temporary ``.part`` files are removed.
+    """
+
+
+def _enforce_zstd_compression(path: Path, *, dest: Path) -> None:
+    """Refuse to publish any non-empty Parquet artifact containing non-ZSTD column chunks."""
+    import pyarrow.parquet as pq
+
+    metadata = pq.ParquetFile(path).metadata
+    bad_codecs = sorted(
+        {
+            metadata.row_group(rg).column(col).compression
+            for rg in range(metadata.num_row_groups)
+            for col in range(metadata.row_group(rg).num_columns)
+            if metadata.row_group(rg).column(col).compression != "ZSTD"
+        }
+    )
+    if bad_codecs:
+        raise ParquetCompressionError(
+            f"{dest.name}: staged parquet uses non-ZSTD compression ({', '.join(bad_codecs)}); "
+            "refusing to publish (write with compression='zstd')"
+        )
+
+
 def _is_polars(df) -> bool:
     """True for a Polars eager or lazy frame without importing at module load."""
     return type(df).__module__.split(".")[0] == "polars"
@@ -158,6 +186,7 @@ def save_parquet(
         geometry_column=geometry_column,
         source_crs=source_crs,
         geoparquet_compression_level=int(kwargs.get("compression_level", 3)),
+        require_zstd=str(kwargs.get("compression", "zstd")).strip().lower() == "zstd",
     )
     return dest
 
@@ -170,6 +199,7 @@ def save_parquet_stream(
     geometry_column: str = "wkb",
     source_crs: str | None = None,
     geoparquet_compression_level: int = 3,
+    require_zstd: bool = True,
 ) -> tuple[Path, object]:
     """Atomically publish a bounded-memory parquet produced by the callback.
 
@@ -213,6 +243,8 @@ def save_parquet_stream(
                     validate_geoparquet(converted, geometry_column=geometry_column, deep=True)
                     compare_source_payload(raw, converted)
                     publish = converted
+            if require_zstd:
+                _enforce_zstd_compression(publish, dest=dest)
             publish.replace(dest)
         finally:
             with contextlib.suppress(OSError):

@@ -67,7 +67,7 @@ BASELINE_UA_LITERAL = {
 }
 
 # R3: direct parquet writes. save_parquet is at 100% adoption — keep it there.
-RE_RAW_PARQUET = re.compile(r"\.write_parquet\(|\.to_parquet\(")
+RE_RAW_PARQUET = re.compile(r"\.(?:write_parquet|to_parquet|sink_parquet)\(")
 BASELINE_RAW_PARQUET: set[str] = set()
 
 # R4: ad-hoc logging config. run_extractor / setup_standalone_logging own this.
@@ -480,6 +480,195 @@ def _raw_parquet_outside_extractors() -> list[str]:
                 continue  # R3's ground
             if RE_RAW_PARQUET.search(py.read_text(encoding="utf-8", errors="replace")):
                 out.append(f"{rel} — use services.parquet_io.save_parquet (atomic, zstd; min_rows opt-in)")
+    return out
+
+
+_ZSTD_POLICY_DIRS = (
+    "api",
+    "attendance",
+    "charity",
+    "committees",
+    "corporate",
+    "dail_tracker_core",
+    "debates",
+    "extractors",
+    "iris",
+    "legislation",
+    "lobbying",
+    "mcp_server",
+    "members",
+    "payments",
+    "pdf_infra",
+    "planning",
+    "reference",
+    "services",
+    "shared",
+    "tools",
+    "utility",
+    "votes",
+    "wikidata",
+)
+_ZSTD_POLICY_SKIP = frozenset(
+    {
+        "product",
+        "sandbox",
+        "pipeline_sandbox",
+        "experimental",
+        "archive",
+        "test",
+        "tests",
+        "__pycache__",
+        ".tmp",
+        "tmp",
+        ".cache",
+        "artifacts",
+        ".venv",
+        ".uv-envs",
+        "node_modules",
+    }
+)
+_RE_SQL_FORMAT_PARQUET = re.compile(r"FORMAT\s+PARQUET\b[^)\n;]*", re.IGNORECASE)
+_RE_DUCKLAKE_ATTACH = re.compile(r"ATTACH\s+['\"]ducklake:", re.IGNORECASE)
+
+
+def _parquet_string_constants(tree: ast.Module) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        ):
+            out[node.targets[0].id] = node.value.value
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        ):
+            out[node.target.id] = node.value.value
+    return out
+
+
+def _parquet_func_string_defaults(func: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, str]:
+    out: dict[str, str] = {}
+    positional = [*func.args.posonlyargs, *func.args.args]
+    offset = len(positional) - len(func.args.defaults)
+    for arg, default in zip(positional[offset:], func.args.defaults, strict=True):
+        if isinstance(default, ast.Constant) and isinstance(default.value, str):
+            out[arg.arg] = default.value
+    for arg, default in zip(func.args.kwonlyargs, func.args.kw_defaults, strict=True):
+        if isinstance(default, ast.Constant) and isinstance(default.value, str):
+            out[arg.arg] = default.value
+    return out
+
+
+def _is_zstd_value(expr: ast.expr, env: dict[str, str]) -> bool:
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+        return expr.value.strip().lower() == "zstd"
+    if isinstance(expr, ast.Name):
+        val = env.get(expr.id)
+        return val is not None and val.strip().lower() == "zstd"
+    return False
+
+
+def parquet_zstd_violations(source: str, rel_path: str) -> list[str]:
+    """Static check that PyArrow, Polars/pandas, DuckDB SQL, and DuckLake writers enforce ZSTD."""
+    try:
+        tree = ast.parse(source, filename=rel_path)
+    except SyntaxError as exc:
+        return [f"{rel_path}:{exc.lineno}: syntax error prevented parquet ZSTD check ({exc.msg})"]
+
+    violations: list[str] = []
+    module_env = _parquet_string_constants(tree)
+
+    def walk(node: ast.AST, env: dict[str, str]) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            child_env = {**env, **_parquet_func_string_defaults(node)}
+            for child in ast.iter_child_nodes(node):
+                walk(child, child_env)
+            return
+
+        if isinstance(node, ast.Call):
+            fn = node.func
+            attr = fn.attr if isinstance(fn, ast.Attribute) else None
+            if attr in {"write_parquet", "to_parquet", "sink_parquet"} and rel_path not in PARQUET_SCAN_EXEMPT:
+                violations.append(
+                    f"{rel_path}:{node.lineno}: raw .{attr}() bypasses services.parquet_io.save_parquet (atomic, zstd)"
+                )
+
+            is_writer = (isinstance(fn, ast.Attribute) and fn.attr == "ParquetWriter") or (
+                isinstance(fn, ast.Name) and fn.id == "ParquetWriter"
+            )
+            is_pq_write_table = (
+                isinstance(fn, ast.Attribute)
+                and fn.attr == "write_table"
+                and isinstance(fn.value, ast.Name)
+                and fn.value.id in {"pq", "parquet"}
+            )
+            if is_writer or is_pq_write_table:
+                kw = {k.arg: k.value for k in node.keywords if k.arg is not None}
+                has_star = any(k.arg is None for k in node.keywords)
+                label = "ParquetWriter" if is_writer else "pq.write_table"
+                if "compression" not in kw:
+                    if not has_star:
+                        violations.append(
+                            f"{rel_path}:{node.lineno}: {label}() omits compression='zstd' (PyArrow defaults to SNAPPY)"
+                        )
+                elif not _is_zstd_value(kw["compression"], env):
+                    violations.append(
+                        f"{rel_path}:{node.lineno}: {label}() uses non-zstd compression={ast.unparse(kw['compression'])}"
+                    )
+
+        for child in ast.iter_child_nodes(node):
+            walk(child, env)
+
+    walk(tree, module_env)
+
+    for node in ast.walk(tree):
+        text: str | None = None
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            text = node.value
+        elif isinstance(node, ast.JoinedStr):
+            text = "".join(
+                part.value if isinstance(part, ast.Constant) and isinstance(part.value, str) else "{expr}"
+                for part in node.values
+            )
+        if text and _RE_SQL_FORMAT_PARQUET.search(text):
+            for match in _RE_SQL_FORMAT_PARQUET.finditer(text):
+                if "ZSTD" not in match.group(0).upper():
+                    violations.append(
+                        f"{rel_path}:{node.lineno}: SQL FORMAT PARQUET omits COMPRESSION ZSTD (DuckDB defaults to SNAPPY)"
+                    )
+
+    if _RE_DUCKLAKE_ATTACH.search(source):
+        has_zstd = "parquet_compression" in source and ("'zstd'" in source.lower() or '"zstd"' in source.lower())
+        if not has_zstd:
+            violations.append(
+                f"{rel_path}: DuckLake ATTACH omits parquet_compression='zstd' (DuckLake defaults to SNAPPY)"
+            )
+
+    return violations
+
+
+def _parquet_zstd_policy() -> list[str]:
+    out: list[str] = []
+    for dirname in _ZSTD_POLICY_DIRS:
+        root = ROOT / dirname
+        if not root.exists():
+            continue
+        for directory, subdirs, filenames in root.walk():
+            subdirs[:] = sorted(name for name in subdirs if name not in _ZSTD_POLICY_SKIP)
+            for filename in sorted(filenames):
+                if not filename.endswith(".py"):
+                    continue
+                py = directory / filename
+                rel = py.relative_to(ROOT).as_posix()
+                if set(rel.split("/")) & _ZSTD_POLICY_SKIP:
+                    continue
+                out.extend(parquet_zstd_violations(py.read_text(encoding="utf-8", errors="replace"), rel))
     return out
 
 
@@ -1471,6 +1660,7 @@ def main() -> int:
     violations.extend(f"[largest-file-ratchet] {v}" for v in _largest_file_ratchet())
     violations.extend(f"[extraction-quality] {v}" for v in _extraction_quality_reports())
     violations.extend(f"[raw-parquet-write] {v}" for v in _raw_parquet_outside_extractors())
+    violations.extend(f"[parquet-zstd-policy] {v}" for v in _parquet_zstd_policy())
     nfkd_violations, nfkd_stale = _hand_rolled_nfkd()
     violations.extend(f"[hand-rolled-nfkd] {v}" for v in nfkd_violations)
     stale_baseline.extend(nfkd_stale)

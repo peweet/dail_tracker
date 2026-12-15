@@ -596,3 +596,46 @@ def test_commit_hygiene_guards_the_sandbox_baseline_and_scope():
     source = Path(check_conventions.__file__).read_text(encoding="utf-8")
     found = hygiene.baseline_constants("tools/check_conventions.py", source)
     assert {"BASELINE_PIPELINE_SANDBOX_IMPORTS", "SANDBOX_BOUNDARY_SKIP", "_BOUNDARY_SKIP_NAMES"} <= set(found)
+
+
+def test_parquet_zstd_policy_catches_planted_non_zstd_writers():
+    assert check_conventions.parquet_zstd_violations("df.sink_parquet('x.parquet')\n", "extractors/new.py")
+    assert check_conventions.parquet_zstd_violations("pq.ParquetWriter(p, schema)\n", "extractors/new.py")
+    assert check_conventions.parquet_zstd_violations("pq.write_table(t, p)\n", "extractors/new.py")
+    assert check_conventions.parquet_zstd_violations(
+        "pq.write_table(t, p, compression='snappy')\n", "extractors/new.py"
+    )
+    assert check_conventions.parquet_zstd_violations(
+        "con.execute(\"COPY t TO 'x.parquet' (FORMAT PARQUET)\")\n", "api/routers/exports.py"
+    )
+    assert check_conventions.parquet_zstd_violations(
+        "con.execute(\"ATTACH 'ducklake:cat.ducklake' AS h\")\n", "services/new_lake.py"
+    )
+
+
+def test_parquet_zstd_policy_accepts_compliant_zstd_writers():
+    ok = [
+        ("pq.ParquetWriter(p, schema, compression='zstd', write_statistics=True)\n", "extractors/ok.py"),
+        ("pq.write_table(t, p, compression='zstd')\n", "extractors/ok.py"),
+        (
+            "def f(compression: str = 'zstd'):\n    pq.ParquetWriter(p, schema, compression=compression)\n",
+            "services/ok.py",
+        ),
+        ("con.execute(\"COPY t TO 'x.parquet' (FORMAT PARQUET, COMPRESSION ZSTD)\")\n", "api/routers/exports.py"),
+        ("df.sink_parquet(tmp, **opts)\n", "services/parquet_io.py"),
+    ]
+    for src, rel in ok:
+        assert check_conventions.parquet_zstd_violations(src, rel) == [], (rel, src)
+
+
+def test_parquet_zstd_policy_scans_active_repo_files(tmp_path, monkeypatch):
+    _repoint(monkeypatch, tmp_path)
+    _plant(tmp_path, "extractors/bad_extract.py", "import pyarrow.parquet as pq\npq.write_table(t, 'out.parquet')\n")
+    _plant(
+        tmp_path,
+        "services/ok.py",
+        "import pyarrow.parquet as pq\npq.write_table(t, 'out.parquet', compression='zstd')\n",
+    )
+    violations = check_conventions._parquet_zstd_policy()
+    assert len(violations) == 1
+    assert violations[0].startswith("extractors/bad_extract.py:2:")

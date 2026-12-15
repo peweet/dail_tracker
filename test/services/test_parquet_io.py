@@ -128,3 +128,65 @@ def test_min_rows_none_is_unguarded_default(tmp_path):
     dest = tmp_path / "small.parquet"
     save_parquet(pl.DataFrame({"a": [1]}), dest)
     assert pl.read_parquet(dest).height == 1
+
+
+def _parquet_codecs(path: Path) -> set[str]:
+    import pyarrow.parquet as pq
+
+    pf = pq.ParquetFile(path)
+    return {
+        pf.metadata.row_group(rg).column(col).compression
+        for rg in range(pf.metadata.num_row_groups)
+        for col in range(pf.metadata.row_group(rg).num_columns)
+    }
+
+
+def test_save_parquet_writes_zstd_codec(tmp_path):
+    dest = tmp_path / "zstd.parquet"
+    save_parquet(pl.DataFrame({"a": [1, 2, 3], "b": ["x", "y", "z"]}), dest)
+    assert _parquet_codecs(dest) == {"ZSTD"}
+
+
+def test_save_parquet_stream_refuses_non_zstd_and_preserves_existing(tmp_path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from services.parquet_io import ParquetCompressionError, save_parquet_stream
+
+    dest = tmp_path / "fact.parquet"
+    good = pl.DataFrame({"a": [1, 2]})
+    save_parquet(good, dest)
+
+    def write_snappy(part: Path) -> None:
+        pq.write_table(pa.table({"a": [9]}), part, compression="snappy")
+
+    with pytest.raises(ParquetCompressionError, match="SNAPPY"):
+        save_parquet_stream(write_snappy, dest)
+
+    assert pl.read_parquet(dest).equals(good)
+    assert _parquet_codecs(dest) == {"ZSTD"}
+    assert [p.name for p in tmp_path.iterdir() if not p.name.endswith(".write.lock")] == ["fact.parquet"]
+
+
+def test_save_parquet_stream_accepts_zstd_and_empty_tables(tmp_path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from services.parquet_io import save_parquet_stream
+
+    dest = tmp_path / "ok.parquet"
+    save_parquet_stream(lambda part: pq.write_table(pa.table({"a": [1, 2]}), part, compression="zstd"), dest)
+    assert _parquet_codecs(dest) == {"ZSTD"}
+
+    empty = tmp_path / "empty.parquet"
+    save_parquet_stream(
+        lambda part: pq.write_table(pa.table({"a": pa.array([], pa.int64())}), part, compression="zstd"),
+        empty,
+    )
+    assert pq.ParquetFile(empty).metadata.num_rows == 0
+
+
+def test_save_parquet_honours_explicit_compression_override(tmp_path):
+    dest = tmp_path / "override.parquet"
+    save_parquet(pl.DataFrame({"a": [1, 2]}), dest, compression="uncompressed")
+    assert _parquet_codecs(dest) == {"UNCOMPRESSED"}
