@@ -12,7 +12,7 @@ Hard constraints (these are load-bearing; everything else is your judgment):
   pipeline-owned view layer.
 - **Never-sum:** procurement-awarded, payments, and budget money figures never
   union or sum together; never sum TED values.
-- **Extractor ratchet:** new extractors use `services/http_engine`
+- **Extractor ratchet:** new extractors use `services/http_engine.py`
   (`fetch_bytes`/`polite_headers`), `coverage_io.save_coverage`,
   `parquet_io.save_parquet`, `extract_runner.run_extractor`. Never bypass
   `parquet_io` for parquet writes.

@@ -3,21 +3,22 @@ Build page: `<PAGE_ID>` from its contract.
 This is a bold UI redesign, not a safe refactor.
 
 If an existing page file exists: it is a functional reference, not a design reference.
-If no existing page file exists (greenfield): build from the contract and runbook only.
+If no existing page file exists (greenfield): use the approved contract and agreed scope.
 
-Read only:
+Use pack files when available. Reconcile legacy examples with the target page and tests.
+Read only these files and the relevant data-access contract.
 
 1. repository `AGENTS.md` and `utility/pages_code/AGENTS.md`
-2. `page_runbooks/<PAGE_ID>.md`
-3. `utility/page_contracts/<PAGE_ID>.yaml`
-4. `utility/page_contracts/_shared_ui_policy.yaml`
-5. `utility/page_contracts/_interaction_patterns.yaml`
+2. `dail_tracker_bold_ui_contract_pack_v5/page_runbooks/<PAGE_ID>.md`
+3. `dail_tracker_bold_ui_contract_pack_v5/utility/page_contracts/<PAGE_ID>.yaml`
+4. `dail_tracker_bold_ui_contract_pack_v5/utility/page_contracts/_shared_ui_policy.yaml`
+5. `dail_tracker_bold_ui_contract_pack_v5/utility/page_contracts/_interaction_patterns.yaml`
 6. matching page file (if it exists)
-7. `utility/shared_css.py` ← primary CSS file; read before adding any new classes
+7. `utility/static/dailtracker.css` ← primary CSS file; read before adding any new classes
 8. relevant `utility/ui` helpers
 
-Do NOT read `utility/styles/base.css` — it is a legacy file; new styles go in shared_css.py only.
-You may modify only the files listed in the page runbook.
+Stay within the request and any narrower runbook limits. If a new page lacks an
+approved contract or build scope, report the gap before writing code.
 
 Required:
 
@@ -39,7 +40,7 @@ Mandatory API rules — do not use the forbidden alternatives:
 - `html.escape(value)` on all dynamic text inside HTML strings
 - `background: #ffffff` on cards — not `var(--surface)`
 - `:material/icon_name:` for icons — not emoji strings
-- All new CSS in `utility/shared_css.py` — not page-local blocks
+- All new CSS in `utility/static/dailtracker.css` — not page-local blocks
 
 Forbidden:
 

@@ -7,19 +7,20 @@ agent: agent
 
 ## Objective
 
-Build page `${input:page_id}` from its runbook and YAML contract.
+Build page `${input:page_id}` against its approved data contract.
 
 ## Scope
 
-Read only:
+Read only the target files. The two pack entries below are optional legacy examples.
+Check them against the live renderer, its data access and tests before using them.
 
 - `AGENTS.md` and `utility/pages_code/AGENTS.md`
 - `dail_tracker_bold_ui_contract_pack_v5/page_runbooks/${input:page_id}.md`
 - `dail_tracker_bold_ui_contract_pack_v5/utility/page_contracts/${input:page_id}.yaml`
-- shared policy/pattern files, the target page file, shared CSS, and relevant `utility/ui` helpers
+- relevant `utility/ui/` helpers and `utility/static/dailtracker.css`
 
-Do not inspect unrelated pages or generated data folders. Use `search_project` or the
-dail-tracker MCP to place data; never scan a parquet.
+Do not inspect unrelated pages or generated data folders. If the page has no approved
+contract, report missing requirements before implementing it. Never scan a parquet.
 
 ## Invariants
 
@@ -29,7 +30,7 @@ instead of inlining a query.
 
 ## Acceptance
 
-- The runbook's allowed-file boundary is respected.
+- Changes stay within the request and any applicable runbook.
 - Contract fields, temporal behavior, current-view export, source links, and empty states work.
 - Focused page tests and the logic-firewall checker pass.
 

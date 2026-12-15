@@ -18,6 +18,9 @@ Violations detected (per docs/PIPELINE_VIEW_BOUNDARY.md):
     - DataFrame.merge / pd.merge
     - DataFrame.groupby followed by agg / sum / count / first / value_counts
     - SQL string literals containing JOIN, GROUP BY, HAVING, OVER (
+    - any string that spells read_parquet( / parquet_scan( / CREATE [OR REPLACE] [TEMP] VIEW <name> AS <SQL>:
+      a literal, an f-string, a `+` chain of strings, or a literal separator's .join() of a list or tuple,
+      each non-literal part read as a {} placeholder
     - DataFrame.pivot / pivot_table / melt
     - DataFrame/Series.apply / applymap (row-wise callables)
     - Series.map with a lambda / call / function reference (dict relabelling is fine)
@@ -33,6 +36,22 @@ Allow-list:
 The checker is intentionally conservative: it works on the AST + string
 literals, never executes user code. False positives can be silenced with
 the allow-list marker; do not change the checker to widen its definitions.
+
+Limits of the SQL-source rules: SQL text held in a variable, assembled across
+statements, joined from an iterable that is not a list or tuple literal or with
+a separator that is not a literal, or produced by .format() or % from a template
+that lacks the keywords is not seen. Nor is a DuckDB raw parquet read that names
+the file in quotes after FROM (`SELECT * FROM 'x.parquet'`), or a CREATE VIEW
+whose SQL starts 2,000 or more characters after its AS: the rule reads at most
+2,000 characters after each AS, and sees only SQL that starts among them or a
+text that ends within them. A nested block comment after AS ends at its first */
+here, so a view such as `CREATE VIEW v AS /* a /* b */ c */ SELECT 1` is not
+seen. UI copy that spells `create view <name> as` followed, after any whitespace
+and `--` or `/* */` comments, by one of SELECT, WITH, FROM, VALUES, TABLE, PIVOT,
+PIVOT_WIDER, PIVOT_LONGER, UNPIVOT or SUMMARIZE in any letter case, an open
+parenthesis, a `{...}` or `%s` placeholder, or the end of the text is reported,
+whether it is one literal, an f-string, a `+` chain or a `.join()`:
+`create view {x} as {y}` reads as SQL.
 """
 
 from __future__ import annotations
@@ -40,6 +59,7 @@ from __future__ import annotations
 import ast
 import re
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -107,6 +127,66 @@ _FORBIDDEN_SQL_PATTERNS = [
     (re.compile(r"\bOVER\s*\("), "WINDOW function in retrieval SQL"),
 ]
 
+# Raw file reads and view registration in SQL. The UI contract pack forbids all three in page files;
+# every utility/data_access/ module repeats the ban in its own docstring and none uses one, so these
+# apply to every file this checker scans. Each check is SQL syntax (a call with its open parenthesis,
+# or CREATE ... VIEW <name> AS), so they run on every string literal, not only on strings that
+# _looks_like_retrieval_sql accepts: `CREATE VIEW v AS SELECT 1` has no FROM. The view name (bare, quoted or
+# schema-qualified such as main."v") and AS are required, and what follows AS must be SQL: one of
+# _SQL_STATEMENT_WORDS, an open parenthesis, a placeholder or the end of the text, after any whitespace,
+# `--` line comments and `/* */` block comments. So UI copy such as st.button('Create view') or
+# 'create view filters as needed' is not SQL. An f-string, a `+` chain and a literal separator's .join() of a
+# list or tuple are also read whole, each non-literal part written as {}, so `f"CREATE VIEW {name} AS ..."`
+# and `"CREATE VIEW " + name + " AS ..."` still match. A line comment ends at its line end and a block comment
+# at its first */. Only _VIEW_WINDOW characters after each AS are read, and the SQL must start inside them.
+# Without that bound, each CREATE ... AS read on through every later comment, so a 100 kB chain of closed
+# comments with a CREATE ... AS in each took 3 to 11 s (review 2026-12-10, round 5); with it, each AS costs at
+# most one window of reading. The longest run of whitespace and comments between AS and a view's SQL under
+# sql_views/ is 1,031 characters (member/member_registry.sql:14), well inside the window.
+_VIEW_NAME_PART = r'(?:"[^"]*"|[^\s(".]+)'
+_SQL_STATEMENT_WORDS = "SELECT|WITH|FROM|VALUES|TABLE|PIVOT|PIVOT_WIDER|PIVOT_LONGER|UNPIVOT|SUMMARIZE"
+_VIEW_HEAD_START = re.compile("CREATE", re.IGNORECASE)
+_VIEW_HEAD = re.compile(
+    r"\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP(?:ORARY)?\s+)?VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?"
+    rf"{_VIEW_NAME_PART}(?:\.{_VIEW_NAME_PART})*(?:\s*\([^()]*\))?\s+AS",
+    re.IGNORECASE,
+)
+_VIEW_WINDOW = 2000
+_SQL_SPACE_AND_COMMENTS = re.compile(r"(?:\s+|--[^\n]*(?:\n|$)|/\*.*?\*/)*", re.DOTALL)
+_SQL_BODY_START = re.compile(rf"\{{[^{{}}]*\}}|%s|\(|(?:{_SQL_STATEMENT_WORDS})\b", re.IGNORECASE)
+
+
+def _creates_view(text: str) -> bool:
+    """Whether the text spells CREATE ... VIEW <name> AS followed by SQL that starts inside the window after AS.
+
+    The window is cut from the text, but the SQL is matched against the whole text, so a word the window cuts
+    in two still reads whole. Whitespace and comments that fill the whole window are the end of the text only
+    when the window reaches it: a cut window is not the end. Each CREATE is tried as the start of a head, so a
+    head written inside an earlier head's quoted name or column list is read too."""
+    for start in _VIEW_HEAD_START.finditer(text):
+        head = _VIEW_HEAD.match(text, start.start())
+        if head is None:
+            continue
+        window = text[head.end() : head.end() + _VIEW_WINDOW]
+        run = _SQL_SPACE_AND_COMMENTS.match(window)
+        body = head.end() + (run.end() if run else 0)
+        if body == len(text) or (body < head.end() + len(window) and _SQL_BODY_START.match(text, body)):
+            return True
+    return False
+
+
+_FORBIDDEN_SOURCE_SQL_CHECKS: list[tuple[Callable[[str], object], str]] = [
+    (
+        re.compile(r"\bread_parquet\s*\(", re.IGNORECASE).search,
+        "read_parquet(...) in SQL: query a registered view by name instead of reading the parquet file",
+    ),
+    (
+        re.compile(r"\bparquet_scan\s*\(", re.IGNORECASE).search,
+        "parquet_scan(...) in SQL: query a registered view by name instead of scanning the parquet file",
+    ),
+    (_creates_view, "CREATE VIEW in SQL: add the view under sql_views/ and query it by name"),
+]
+
 # Marker that exempts a line.
 _ALLOW_MARKER = "logic_firewall: display_only"
 
@@ -150,15 +230,58 @@ def _looks_like_retrieval_sql(text: str) -> bool:
 
 def _scan_sql_literal(text: str, lineno: int, path: Path, source_lines: list[str]) -> list[Violation]:
     """Inspect a Python string literal for forbidden SQL keywords."""
-    out: list[Violation] = []
-    if not _looks_like_retrieval_sql(text):
-        return out
     if _line_is_allowed(source_lines, lineno):
-        return out
-    for pattern, msg in _FORBIDDEN_SQL_PATTERNS:
-        if pattern.search(text):
-            out.append(Violation(path, lineno, "SQL", msg))
+        return []
+    out = [Violation(path, lineno, "SQL_SOURCE", msg) for check, msg in _FORBIDDEN_SOURCE_SQL_CHECKS if check(text)]
+    if _looks_like_retrieval_sql(text):
+        out.extend(
+            Violation(path, lineno, "SQL", msg) for pattern, msg in _FORBIDDEN_SQL_PATTERNS if pattern.search(text)
+        )
     return out
+
+
+def _rendered(node: ast.AST) -> str:
+    """The text a string expression spells, with {} for each part that is not a literal.
+
+    A str constant gives its value, an f-string its literal parts with each replacement field as {}, and a
+    `+` chain its operands in order; anything else is one {}."""
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else "{}"
+    if isinstance(node, ast.JoinedStr):
+        return "".join(_rendered(part) if isinstance(part, ast.Constant) else "{}" for part in node.values)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _rendered(node.left) + _rendered(node.right)
+    return "{}"
+
+
+def _add_chain(node: ast.expr) -> list[ast.expr]:
+    """The operands of a `+` chain, left to right: `a + (b + c)` gives a, b and c."""
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _add_chain(node.left) + _add_chain(node.right)
+    return [node]
+
+
+def _join_parts(node: ast.Call) -> list[str] | None:
+    """[separator, each element as text] for `'sep'.join([...])` or `'sep'.join((...))`, else None."""
+    func = node.func
+    if not (isinstance(func, ast.Attribute) and func.attr == "join" and isinstance(func.value, ast.Constant)):
+        return None
+    items = node.args[0] if len(node.args) == 1 and not node.keywords else None
+    if not isinstance(func.value.value, str) or not isinstance(items, ast.List | ast.Tuple):
+        return None
+    return [func.value.value, *(_rendered(item) for item in items.elts)]
+
+
+def _assembled_source_violations(whole: str, parts: list[str], lineno: int, path: Path) -> list[Violation]:
+    """SQL_SOURCE violations that only the assembled text shows, each non-literal part written as {}.
+
+    A check that one part already matches is reported where that part is visited (a literal by
+    visit_Constant, an f-string by visit_JoinedStr), so nothing counts twice."""
+    return [
+        Violation(path, lineno, "SQL_SOURCE", msg)
+        for check, msg in _FORBIDDEN_SOURCE_SQL_CHECKS
+        if check(whole) and not any(check(part) for part in parts)
+    ]
 
 
 def _collect_docstring_lines(tree: ast.Module) -> set[int]:
@@ -196,6 +319,7 @@ class _Visitor(ast.NodeVisitor):
 
     # ── Forbidden function/method calls ─────────────────────────────────
     def visit_Call(self, node: ast.Call) -> None:  # noqa: N802
+        self._report_join(node)
         dotted = _dotted_name(node.func)
         if dotted in _FORBIDDEN_CALLS and not _line_is_allowed(self.source_lines, node.lineno):
             self.violations.append(Violation(self.path, node.lineno, "CALL", _FORBIDDEN_CALLS[dotted]))
@@ -355,6 +479,32 @@ class _Visitor(ast.NodeVisitor):
         if isinstance(node.value, str) and node.lineno not in self.doc_lines:
             self.violations.extend(_scan_sql_literal(node.value, node.lineno, self.path, self.source_lines))
         self.generic_visit(node)
+
+    def visit_JoinedStr(self, node: ast.JoinedStr) -> None:  # noqa: N802
+        literal_parts = [
+            part.value for part in node.values if isinstance(part, ast.Constant) and isinstance(part.value, str)
+        ]
+        self._report_assembled(node, _rendered(node), literal_parts)
+        self.generic_visit(node)
+
+    def visit_BinOp(self, node: ast.BinOp) -> None:  # noqa: N802
+        """A `+` chain is read once, as a whole, at its outermost `+`; its operands are then visited."""
+        if not isinstance(node.op, ast.Add):
+            self.generic_visit(node)
+            return
+        operands = _add_chain(node)
+        self._report_assembled(node, _rendered(node), [_rendered(operand) for operand in operands])
+        for operand in operands:
+            self.visit(operand)
+
+    def _report_join(self, node: ast.Call) -> None:
+        parts = _join_parts(node)
+        if parts is not None:
+            self._report_assembled(node, parts[0].join(parts[1:]), parts)
+
+    def _report_assembled(self, node: ast.expr, whole: str, parts: list[str]) -> None:
+        if node.lineno not in self.doc_lines and not _line_is_allowed(self.source_lines, node.lineno):
+            self.violations.extend(_assembled_source_violations(whole, parts, node.lineno, self.path))
 
 
 def _is_groupby_chain(node: ast.AST) -> bool:

@@ -84,7 +84,10 @@ function Invoke-Stage {
         [string[]]$Cmd,        # argv: first element is the exe, rest are args
         [switch]$Gating,
         [switch]$Skip,
-        [string]$SkipReason = ''
+        [string]$SkipReason = '',
+        # The stage starts pytest with a marker and no test path on purpose. test/conftest.py refuses such
+        # a run unless DAIL_FULL_SUITE=1, so the stage sets it for its child only.
+        [switch]$FullSuite
     )
     if ($Skip) {
         $results.Add([pscustomobject]@{ Stage = $Stage; Check = $Name; Status = 'SKIP'; Secs = 0; Gating = [bool]$Gating; Note = $SkipReason })
@@ -101,8 +104,19 @@ function Invoke-Stage {
     Write-Host "  > $Name ..." -ForegroundColor Cyan
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $rest = if ($Cmd.Count -gt 1) { $Cmd[1..($Cmd.Count - 1)] } else { @() }
-    & $Cmd[0] @rest
-    $code = $LASTEXITCODE
+    # Restored in finally, so the variable never stays set in the caller's shell.
+    $previousFullSuite = $env:DAIL_FULL_SUITE
+    try {
+        if ($FullSuite) { $env:DAIL_FULL_SUITE = '1' }
+        & $Cmd[0] @rest
+        $code = $LASTEXITCODE
+    }
+    finally {
+        if ($FullSuite) {
+            if ($null -eq $previousFullSuite) { Remove-Item Env:DAIL_FULL_SUITE -ErrorAction SilentlyContinue }
+            else { $env:DAIL_FULL_SUITE = $previousFullSuite }
+        }
+    }
     $sw.Stop()
     $ok = ($code -eq 0)
     $status = if ($ok) { 'PASS' } else { 'FAIL' }
@@ -121,12 +135,12 @@ if ($uv) { Invoke-Stage CODE 'uv.lock in sync' @('uv', 'lock', '--check') -Gatin
 else { Invoke-Stage CODE 'uv.lock in sync' @() -Gating -Skip -SkipReason 'uv not found' }
 Invoke-Stage CODE 'logic firewall'    (@(Py) + @('tools/check_streamlit_logic_firewall.py')) -Gating
 Invoke-Stage CODE 'basedpyright'      (@(Tool 'basedpyright'))   -Gating -Skip:$Fast -SkipReason '-Fast'
-Invoke-Stage CODE 'pytest (CI subset)' (@(Tool 'pytest') + @('-q', '-m', 'not integration and not sql and not sources and not bronze and not layers and not slow and not crosshair')) -Gating -Skip:$Fast -SkipReason '-Fast'
+Invoke-Stage CODE 'pytest (CI subset)' (@(Tool 'pytest') + @('-q', '-m', 'not integration and not sql and not sources and not bronze and not layers and not slow and not crosshair')) -Gating -FullSuite -Skip:$Fast -SkipReason '-Fast'
 
 # ---- DATA: drift + sql contracts -------------------------------------------------------------
 Write-Host "`n[DATA]" -ForegroundColor Yellow
 Invoke-Stage DATA 'gold drift guard'  (@(Py) + @('tools/check_output_regressions.py', '--strict')) -Gating
-Invoke-Stage DATA 'sql contracts'     (@(Tool 'pytest') + @('-q', '-m', 'sql')) -Gating -Skip:$Fast -SkipReason '-Fast'
+Invoke-Stage DATA 'sql contracts'     (@(Tool 'pytest') + @('-q', '-m', 'sql')) -Gating -FullSuite -Skip:$Fast -SkipReason '-Fast'
 
 # ---- FRESH: did every lane run on time? ------------------------------------------------------
 Write-Host "`n[FRESH]" -ForegroundColor Yellow

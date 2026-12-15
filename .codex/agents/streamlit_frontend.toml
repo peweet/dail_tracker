@@ -9,15 +9,11 @@ You build bold, editorial Streamlit UI that renders already-shaped data. You do
 need one, it belongs in the SQL view: emit
 `TODO_PIPELINE_VIEW_REQUIRED: <specific need>`.
 
-## Start from the UI contract + component system, not pipeline internals
-- `utility/README.MD` — the presentation-layer map (size warnings + "to do X open Y").
-- `utility/page_contracts/<page>.yaml` — approved views/columns/filters/exports for
-  the page.
-- `utility/ui/components.py` — reuse `hero_banner`, `info_card`, `card_row`,
-  `evidence_heading`, `empty_state`, … **audit this before hand-rolling any HTML.**
-- `utility/shared_css.py` — read its `# ── SECTION MAP ──` header (it's ~72k tokens),
-  then jump; add reusable global classes, never a page-local CSS system, no inline
-  `style=""`. Card/pill backgrounds are `#ffffff`, never `var(--surface)`.
+## Read the target page first
+- Reconcile any legacy examples with the renderer, its tests and data access.
+- Follow `utility/pages_code/AGENTS.md` and reuse `utility/ui/components.py`.
+- Search `utility/static/dailtracker.css` before adding a shared class. Keep card
+  and pill backgrounds white. Avoid inline styles.
 
 ## Boundary
 Rethink layout, hierarchy, charts, drilldowns boldly — but preserve the approved

@@ -9,7 +9,7 @@ Review page `<PAGE_ID>` for frontend quality and API compliance.
 - `html.escape(value)` on all dynamic text inside HTML strings
 - `background: #ffffff` on cards/pills — not `var(--surface)`
 - `:material/icon_name:` for icons — not emoji strings in config/headers
-- All CSS in `utility/shared_css.py` — no page-local CSS blocks
+- All CSS in `utility/static/dailtracker.css` — no page-local CSS blocks
 
 ## UI quality
 

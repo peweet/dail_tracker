@@ -25,6 +25,8 @@ import services.runtime_env  # noqa: E402,F401
 import pytest  # noqa: E402
 import yaml  # noqa: E402
 
+from test._bare_run_guard import bare_run_refusal  # noqa: E402
+
 try:
     from hypothesis import settings  # noqa: E402
 except ImportError:  # focused non-dev environments can still run tests that do not use Hypothesis
@@ -34,6 +36,22 @@ else:
     # generated examples plus deterministic regressions retain boundary pressure
     # without turning the opt-in audit into an hours-long run.
     settings.register_profile("mutation", max_examples=20, deadline=None)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_cmdline_main(config):
+    # Before collection: a run that names no test path, or only the whole suite (test/, .), stops here with
+    # exit code 4 (pytest's usage error).
+    message = bare_run_refusal(
+        config.invocation_params.args,
+        os.environ,
+        rootdir=config.rootpath,
+        testpaths=config.getini("testpaths"),
+        cwd=config.invocation_params.dir,
+    )
+    if message:
+        raise pytest.UsageError(message)
+
 
 # ── Expected-failure ledger ──────────────────────────────────────────────────
 # Environment-dependent failures only (untracked siting lane vs CI, baselined

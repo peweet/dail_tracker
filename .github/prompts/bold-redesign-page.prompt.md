@@ -12,8 +12,9 @@ better while its data behavior remains unchanged.
 
 ## Scope
 
-Use `dail_tracker_bold_ui_contract_pack_v5/page_runbooks/${input:page_id}.md` and read only the
-files it lists.
+Check `dail_tracker_bold_ui_contract_pack_v5/page_runbooks/${input:page_id}.md` if present.
+Reconcile its scope with the live page and tests. Without a runbook, follow
+`utility/pages_code/AGENTS.md` and stay within the requested page.
 
 ## Invariants
 
