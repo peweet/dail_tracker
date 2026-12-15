@@ -3,7 +3,7 @@
 
 # doc/ index
 
-64 docs · ~331.0k tokens total · 23 LIVE · 30 superseded/stale · 11 unclassified. **Never read a doc whole to find out if it's relevant — scan this table, then open with `offset`/`limit` or grep the `key:` line.**
+65 docs · ~331.7k tokens total · 24 LIVE · 30 superseded/stale · 11 unclassified. **Never read a doc whole to find out if it's relevant — scan this table, then open with `offset`/`limit` or grep the `key:` line.**
 
 ## LIVE
 
@@ -18,6 +18,7 @@
 | [AGENT_HARNESS_MEASUREMENT_2026_08_05.md](AGENT_HARNESS_MEASUREMENT_2026_08_05.md) | infra | 1.0k | 2026-08-05 | deciding whether the current agent harness improves correctness or efficiency |
 | [CI_CD.md](CI_CD.md) | infra | 5.6k | 2026-11-17 | changing CI/CD workflows, or checking what checks already exist before adding a new one |
 | [CUSTOM_DOMAIN_CLOUDFLARE.md](CUSTOM_DOMAIN_CLOUDFLARE.md) | infra | 1.3k | 2026-08-01 | setting up or restoring the dailtracker.ie custom domain / Cloudflare Worker proxy (e.g. after a laptop loss, per DISASTER_RECOVERY.md) |
+| [PUBLIC_BRAIN.md](PUBLIC_BRAIN.md) | infra | 0.7k | 2026-12-08 | orienting in an unfamiliar public Dáil Tracker session or checking money-grain and parquet invariants |
 | [SANDBOX_MAP.md](SANDBOX_MAP.md) | infra | 1.7k | 2026-07-16 | before deleting, moving, or refactoring anything under pipeline_sandbox/ — check if it's a live wired extractor first |
 | [SOURCE_RECOVERY_RUNBOOK.md](SOURCE_RECOVERY_RUNBOOK.md) | infra | 3.8k | 2026-06-21 | a data source has broken (stale, structure-drift, fetch failure, quarantine) and you need the recovery playbook |
 | [LAND_VALUE_SOURCES_QUALITY.md](LAND_VALUE_SOURCES_QUALITY.md) | land-value | 1.4k | 2026-09-03 | using ipav_farming_report / land_value_index or any pair of land-price sources together; refreshing from a new IPAV edition |
@@ -86,4 +87,4 @@
 | [SOURCE_CADENCE_PROCEDURE.md](SOURCE_CADENCE_PROCEDURE.md) | — | 1.3k | — |  |
 | [URL_CONTRACT.md](URL_CONTRACT.md) | — | 2.4k | — |  |
 
-<!-- generated 2026-11-20 -->
+<!-- generated 2026-12-15 -->
