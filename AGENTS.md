@@ -5,7 +5,8 @@ Streamlit app and an MCP server read it. The private planning engine is a separa
 `planning/product/`, with its own `AGENTS.md`.
 
 Automated checks enforce the coding conventions: `python tools/dev.py check` runs the local gates and
-`python -m pytest <file>` runs one test file. This file holds only what those checks cannot.
+`python -m pytest <file>` runs one test file. Start metadata lookups from [METADATA_INDEX.md](METADATA_INDEX.md)
+and [doc/PUBLIC_BRAIN.md](doc/PUBLIC_BRAIN.md). This file holds only what those checks cannot.
 
 ## Git ownership and closeout
 
