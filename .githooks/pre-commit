@@ -4,11 +4,58 @@
 # thresholds and the DAIL_ALLOW_SWEEP=1 override live in tools/check_commit_hygiene.py.
 # Enable on a fresh clone (one-time): git config core.hooksPath .githooks
 
-for PY in .venv/Scripts/python.exe .venv/Scripts/python .venv/bin/python python3 python; do
+REPO_ROOT=$(git rev-parse --show-toplevel)
+
+# Mass-deletion brake (PM-2): prevent accidental partial-checkout / sparse-tree
+# mass deletions (> 50 tracked files) unless explicitly authorized.
+if [ "${ALLOW_MASS_DELETE:-0}" != "1" ]; then
+  DELETED_COUNT=$(git diff --cached --diff-filter=D --name-only | wc -l | tr -d '[:space:]')
+  if [ "${DELETED_COUNT:-0}" -gt 50 ]; then
+    echo "pre-commit: BLOCKED mass deletion of $DELETED_COUNT tracked files (threshold: > 50)." >&2
+    echo "pre-commit: if this deletion is deliberate, re-run with ALLOW_MASS_DELETE=1." >&2
+    exit 1
+  fi
+fi
+
+VENV_PARENT="$REPO_ROOT"
+if [ ! -d "$VENV_PARENT/.venv" ]; then
+  COMMON_GIT_DIR=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+  if [ -n "$COMMON_GIT_DIR" ]; then
+    VENV_PARENT=$(dirname "$COMMON_GIT_DIR")
+  fi
+fi
+
+for PY in "$VENV_PARENT/.venv/Scripts/python.exe" "$VENV_PARENT/.venv/Scripts/python" "$VENV_PARENT/.venv/bin/python" python3 python; do
   command -v "$PY" >/dev/null 2>&1 && break
 done
 
 "$PY" tools/check_commit_hygiene.py --pre-commit || exit $?
+
+# Secret scan on STAGED changes (early catch before commit; pre-push + CI remain backstops).
+GITLEAKS=""
+if command -v gitleaks >/dev/null 2>&1; then
+  GITLEAKS="gitleaks"
+elif [ -n "${LOCALAPPDATA:-}" ]; then
+  LAD=$(printf '%s' "$LOCALAPPDATA" | tr '\\' '/')
+  for candidate in "$LAD/Microsoft/WinGet/Links/gitleaks.exe" "$LAD"/Microsoft/WinGet/Packages/Gitleaks.Gitleaks_*/gitleaks.exe; do
+    if [ -x "$candidate" ]; then
+      GITLEAKS="$candidate"
+      break
+    fi
+  done
+fi
+if [ -n "$GITLEAKS" ]; then
+  if [ -f "$REPO_ROOT/.gitleaks.toml" ]; then
+    "$GITLEAKS" protect --staged --no-banner --redact --config "$REPO_ROOT/.gitleaks.toml"
+  else
+    "$GITLEAKS" protect --staged --no-banner --redact
+  fi
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "pre-commit: gitleaks found a potential secret in staged changes (see above; values redacted)." >&2
+    exit "$status"
+  fi
+fi
 
 # Format drift on STAGED python files only. `ruff format --check` over the whole repo is a `dev.py
 # check` task, but nothing ran it before a commit -- so drift reached CI instead, twice in the

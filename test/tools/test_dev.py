@@ -166,3 +166,16 @@ def test_private_tasks_join_the_gates_without_replacing_public_ones(tmp_path):
     )
     with pytest.raises(ValueError, match="would replace a public task"):
         dev.merge_private_tasks(dev.load_private_tasks(module_path), {"lint": dev.TASKS["lint"]}, frozenset(), (), ())
+
+
+def test_resolve_venv_parent_supports_linked_worktrees_without_local_venv(tmp_path):
+    primary = tmp_path / "primary_repo"
+    linked_wt = tmp_path / "linked_wt"
+    (primary / ".venv" / "Scripts").mkdir(parents=True)
+    linked_wt.mkdir(parents=True)
+    py_exe = primary / ".venv" / "Scripts" / "python.exe"
+    py_exe.write_text("", encoding="utf-8")
+
+    assert dev._resolve_venv_parent(primary, str(py_exe)) == primary
+    assert dev._resolve_venv_parent(linked_wt, str(py_exe)) == primary
+    assert "--venvpath" in dev.commands_for("type")[0]

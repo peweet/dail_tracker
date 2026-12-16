@@ -81,13 +81,26 @@ class Group:
     tasks: tuple[str, ...]
 
 
+def _resolve_venv_parent(root: Path = ROOT, python_bin: str = PYTHON) -> Path:
+    """Resolve the parent directory containing `.venv` across primary checkouts and linked worktrees."""
+    if (root / ".venv").is_dir():
+        return root
+    py_parents = Path(python_bin).absolute().parents
+    if len(py_parents) >= 3 and py_parents[1].name == ".venv":
+        return py_parents[2]
+    return root
+
+
 TASKS: dict[str, Task] = {
     "lint": Task("Ruff lint for the repository", ((PYTHON, "-m", "ruff", "check", "."),)),
     "format-check": Task(
         "Check formatting without changing files",
         ((PYTHON, "-m", "ruff", "format", "--check", "."),),
     ),
-    "type": Task("Run the scoped basedpyright contract", ((PYTHON, "-m", "basedpyright"),)),
+    "type": Task(
+        "Run the scoped basedpyright contract",
+        ((PYTHON, "-m", "basedpyright", "--venvpath", str(_resolve_venv_parent())),),
+    ),
     "lint-md": Task("Markdown lint via rumdl (informational — not in check/CI)", ((RUMDL, "check", "."),)),
     "firewall": Task(
         "Enforce the Streamlit data/logic boundary",
