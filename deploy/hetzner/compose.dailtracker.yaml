@@ -11,6 +11,14 @@
 
 name: dailtracker
 
+# Bounded logs, as in the siting stack: the daemon sets no default, so an
+# unbounded json-file log could fill the Docker volume.
+x-json-logging: &json-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   web:
     image: ${DAILTRACKER_WEB_IMAGE:-dailtracker-web:latest}
@@ -21,6 +29,21 @@ services:
     mem_limit: 2g
     ports:
       - "127.0.0.1:8502:8501"
+    # Hardened like every siting container. The image writes only to the
+    # three folders Dockerfile.web makes writable (HOME=/tmp, logs, export
+    # cache); `docker diff` on the running container listed no change at all
+    # on 2026-12-17, three days after it started. tmpfs counts against mem_limit.
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777,noexec,nosuid,nodev
+      - /app/logs:size=64m,mode=0750,uid=10001,gid=10001,noexec,nosuid,nodev
+      - /app/data/_export_cache:size=256m,mode=0750,uid=10001,gid=10001,noexec,nosuid,nodev
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    logging: *json-logging
 
   cloudflared:
     image: cloudflare/cloudflared:latest
@@ -30,6 +53,12 @@ services:
       - /srv/dailtracker/config/tunnel.env
     depends_on:
       - web
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *json-logging
     profiles:
       # Enabled only after the dailtracker.ie zone + tunnel exist:
       #   docker compose -p dailtracker -f compose.dailtracker.yaml --profile tunnel up -d
