@@ -46,7 +46,10 @@ services:
     logging: *json-logging
 
   cloudflared:
-    image: cloudflare/cloudflared:latest
+    # An immutable digest, as SITING_CLOUDFLARED_IMAGE requires in the siting stack; a floating
+    # tag would run whatever was published last. Empty means no tunnel: the profile refuses to
+    # start, while `up -d web` still works (a `:?` here would stop the web service too).
+    image: ${DAILTRACKER_CLOUDFLARED_IMAGE:-}
     restart: unless-stopped
     command: tunnel --no-autoupdate run
     env_file:
@@ -61,5 +64,6 @@ services:
     logging: *json-logging
     profiles:
       # Enabled only after the dailtracker.ie zone + tunnel exist:
-      #   docker compose -p dailtracker -f compose.dailtracker.yaml --profile tunnel up -d
+      #   DAILTRACKER_CLOUDFLARED_IMAGE=cloudflare/cloudflared@sha256:<digest> \
+      #     docker compose -p dailtracker -f compose.dailtracker.yaml --profile tunnel up -d
       - tunnel
