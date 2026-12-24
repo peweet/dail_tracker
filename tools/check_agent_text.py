@@ -7,7 +7,8 @@ place an agent or its folders are named, so supporting another agent is one entr
 
     T1 adapter        every tracked AGENTS.md, nested ones included, has each adapter beside it;
                       a per-agent file next to an AGENTS.md holds exactly its adapter text, and
-                      no per-agent file exists without an AGENTS.md beside it
+                      no per-agent file exists without an AGENTS.md beside it; no AGENTS.override.md
+                      (a file generated on one machine) is tracked
     T2 budget         a root AGENTS.md stays within ROOT_MAX_WORDS, a nested one within
                       NESTED_MAX_WORDS, so the always-loaded text cannot grow back; a file listed
                       in OVERSIZE_BASELINE may hold up to its recorded count and no more
@@ -69,6 +70,7 @@ ADAPTERS: dict[str, str] = {"CLAUDE.md": "@AGENTS.md\n"}
 # The only place an agent's folders are named: folder -> the file name (or extension) under it, at any depth,
 # that the agent loads as instructions. T4 reads these, so a block copied into one of them is a finding.
 AGENT_FACING: dict[str, str] = {
+    ".agents/agents": ".md",
     ".agents/skills": "SKILL.md",
     ".claude/agents": ".md",
     ".claude/rules": ".md",
@@ -78,6 +80,9 @@ AGENT_FACING: dict[str, str] = {
     "dail_tracker_bold_ui_contract_pack_v5/page_runbooks": ".md",
 }
 SOURCE_NAME = "AGENTS.md"
+# Read by some agents instead of the AGENTS.md beside it. The copy here is generated on one machine and holds
+# rule text from outside this repository, so T1 fails when git tracks one, at any depth.
+LOCAL_OVERRIDE_NAME = "AGENTS.override.md"
 ROOT_MAX_WORDS = 900
 NESTED_MAX_WORDS = 250
 # An AGENTS.md allowed over its normal budget: path -> the word count recorded for it. A listed file may hold up
@@ -244,6 +249,7 @@ def _read_all(tree: Tree, rels: list[str], report: Report) -> dict[str, str]:
 def check_adapters(tree: Tree, report: Report) -> None:
     _check_missing_adapters(tree, report)
     _check_adapter_files(tree, report)
+    _check_local_overrides(tree, report)
 
 
 def _check_missing_adapters(tree: Tree, report: Report) -> None:
@@ -295,6 +301,20 @@ def _check_adapter_files(tree: Tree, report: Report) -> None:
                     f"this file must hold exactly `{expected}`; move any rule it has into {SOURCE_NAME} "
                     f"beside it, then run `python tools/check_agent_text.py --write-adapters --force` to "
                     "replace its text.",
+                )
+            )
+
+
+def _check_local_overrides(tree: Tree, report: Report) -> None:
+    for rel in sorted(tree.tracked):
+        if posixpath.basename(rel) == LOCAL_OVERRIDE_NAME:
+            report.findings.append(
+                Finding(
+                    "T1",
+                    rel,
+                    1,
+                    f"this file is generated on one machine and may hold private rule text, so it must never be "
+                    f"committed; run `git rm --cached {rel}` and keep it ignored.",
                 )
             )
 

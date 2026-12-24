@@ -116,6 +116,17 @@ def test_t1_another_agent_is_one_table_entry(tmp_path: Path, monkeypatch: pytest
     assert [f.path for f in gate.run(tree, ("T1",)).findings] == ["OTHER.md"]
 
 
+@pytest.mark.parametrize("rel", ["AGENTS.override.md", "sub/AGENTS.override.md"])
+def test_t1_a_tracked_local_override_fails_and_an_untracked_one_passes(tmp_path: Path, rel: str) -> None:
+    files = {"AGENTS.md": "rules\n", "CLAUDE.md": ADAPTER, "sub/AGENTS.md": "x\n", "sub/CLAUDE.md": ADAPTER}
+    tracked = make_tree(tmp_path, {**files, rel: "rule text from this machine\n"})
+    (line,) = rendered(gate.run(tracked, ("T1",)), "T1")
+    assert line.startswith(f"{rel}:1: [T1] this file is generated on one machine")
+    assert f"git rm --cached {rel}" in line
+    on_disk_only = gate.Tree(tmp_path, tuple(sorted(files)), (rel,))
+    assert rendered(gate.run(on_disk_only, ("T1",)), "T1") == []
+
+
 def _agent_table_lines(module: ast.Module) -> set[int]:
     lines: set[int] = set()
     for node in module.body:
@@ -511,6 +522,15 @@ def test_t4_block_copied_into_another_agent_folder_fails(tmp_path: Path, rel: st
         f"AGENTS.md:2: [T4] a 16-word block here is also at {rel}:2; keep the text in one file and "
         "replace the copy with a pointer to it."
     ]
+
+
+def test_t4_generated_role_files_are_agent_facing(tmp_path: Path) -> None:
+    rel = ".agents/agents/reviewer.md"
+    assert gate.is_agent_facing(rel)
+    assert not gate.is_agent_facing(".agents/agents/reviewer.toml")
+    block = words(16, "c")
+    tree = make_tree(tmp_path, {"AGENTS.md": f"head\n{block}\n", rel: f"# copy\n{block}\n"})
+    assert [f.path for f in gate.run(tree, ("T4",)).findings] == ["AGENTS.md"]
 
 
 def test_t4_agent_facing_needs_the_listed_file_kind() -> None:

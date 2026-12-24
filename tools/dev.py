@@ -69,7 +69,7 @@ DEV_PROFILE_MODULES = (
     "polars",
     "sqlglot",
 )
-STDLIB_TASKS = frozenset({"job-status", "agent-text"})
+STDLIB_TASKS = frozenset({"job-status", "agent-text", "agent-roles"})
 # Without committed gold every SQL contract skips and the run goes falsely green.
 GOLD_SENTINEL = "data/gold/parquet/current_dail_vote_history.parquet"
 # Tasks whose tests read the committed gold instead of the small CI fixtures.
@@ -122,6 +122,10 @@ TASKS: dict[str, Task] = {
     "agent-text": Task(
         "Check agent instruction files: adapters, word budgets, dead pointers, one source, skill front matter",
         ((PYTHON, "tools/check_agent_text.py"),),
+    ),
+    "agent-roles": Task(
+        "Check that the generated subagent role files match their .codex/agents sources",
+        ((PYTHON, "tools/sync_agent_roles.py", "--check"),),
     ),
     # Same script as .githooks/pre-push and ci.yml. It was previously ONLY at those two points, so
     # a tracked file importing an untracked module surfaced either at push or in CI — or, locally,
@@ -271,6 +275,7 @@ CHECK_TASKS = (
     "firewall",
     "conventions",
     "agent-text",
+    "agent-roles",
     "untracked-imports",
     "mcp-catalog",
     "ui-contracts",
@@ -286,7 +291,8 @@ CHECK_TASKS = (
 # test/tools/test_ci_uses_dev_tasks.py fails when a job runs a check any other way.
 CI_GROUPS: dict[str, Group] = {
     "ci-lint": Group(
-        "The CI lint job", ("lint", "format-check", "doc-index", "mcp-catalog", "ui-contracts", "agent-text")
+        "The CI lint job",
+        ("lint", "format-check", "doc-index", "mcp-catalog", "ui-contracts", "agent-text", "agent-roles"),
     ),
     "ci-deps": Group("The CI deps job (runs when dependency inputs change)", ("lock",)),
     "ci-firewall": Group("The CI firewall job", ("firewall", "private-ip", "untracked-imports")),
