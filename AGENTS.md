@@ -62,6 +62,12 @@ slow/stress, and symbolic-execution tests. Run those lanes explicitly when their
 Use `tools/dev.py test-integration`, `tools/dev.py test-sources`, or `tools/dev.py test-slow`
 as the evidence scope requires.
 
+## Windows shell
+
+- PowerShell 5.1 tool shells reject `&&` and `||`; run separate lines checking `$LASTEXITCODE`, without assuming POSIX `rg`, `head`, `tail`, or `tr`.
+- Run Python via `.venv\Scripts\python.exe` (or `tools/dev_env.py` for private checks); pipe inline scripts via a multi-line `@'`...`'@` here-string piped to `& .venv\Scripts\python.exe -`.
+- User handover commands must be one command per line, valid in `cmd.exe` and PowerShell, with no inline comments or placeholders.
+
 ## Verification
 
 - Focused: `uv run --locked --group dev --extra pipeline --extra api --extra mcp python tools/dev.py verify`

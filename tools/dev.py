@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import importlib.util
 import os
-import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -23,10 +22,20 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 PYTHON = sys.executable
+
+
 # rumdl has no `-m` shim (unlike ruff/basedpyright) — `python -m rumdl` errors looking
 # for a cargo-built binary. Resolve the console-script installed alongside PYTHON.
+def resolve_uv() -> str:
+    """Resolve `uv`, falling back to bare `'uv'` when no candidate exists on disk."""
+    from tools.check_dependency_state import resolve_uv as find_uv
+
+    return find_uv() or "uv"
+
+
 RUMDL = str(Path(PYTHON).parent / ("rumdl.exe" if os.name == "nt" else "rumdl"))
-UV = shutil.which("uv") or "uv"
+UV = resolve_uv() or "uv"
+_INITIAL_UV = UV
 # The fast lane leaves out: integration / bronze (need pipeline output beyond gold), sql (its own
 # task against committed gold), sources (external network; source health runs on a schedule in
 # nightly.yml), layers (the siting layer cache is not in the public checkout) and slow / crosshair
@@ -435,8 +444,9 @@ def _reexec_in_dev_profile(args: list[str]) -> int | None:
     reexec_args = list(args)
     if reexec_args[0] == "verify" and "--no-cache" not in reexec_args:
         reexec_args.append("--no-cache")
+    uv_bin = UV if UV != _INITIAL_UV else (resolve_uv() or "uv")
     command = (
-        UV,
+        uv_bin,
         "run",
         *DEV_PROFILE_ARGS,
         "python",
