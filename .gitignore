@@ -347,6 +347,10 @@ data/gold/
 !.agents/skills/
 .agents/skills/*
 !.agents/skills/repo-navigation/
+# Subagent role files generated from .codex/agents/ by tools/sync_agent_roles.py.
+!.agents/agents/
+# Generated on one machine and holds private rule text: never commit it.
+/AGENTS.override.md
 
 # === Agent-customization config — committed deliberately (portable, no secrets) ===
 # The blanket *.json rule (top of file) swallows these. They use ${workspaceFolder}
