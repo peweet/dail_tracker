@@ -49,7 +49,7 @@ EXCLUDED_MODULES = {
 }
 
 # Helpers that are plumbing, not retrieval.
-EXCLUDED_FUNCS = {"main", "register", "build", "connect"}
+EXCLUDED_FUNCS = {"main", "register", "build", "connect", "with_limit"}
 
 QUERY_PACKAGE = "dail_tracker_core.queries"
 type Symbol = tuple[str, str]
@@ -265,11 +265,11 @@ def load_baseline() -> set[str]:
     }
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--report", action="store_true", help="print the full per-module table")
     ap.add_argument("--update-baseline", action="store_true", help="rewrite the baseline from current state")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     if not QUERIES_DIR.exists():
         print(f"queries dir not found: {QUERIES_DIR}", file=sys.stderr)

@@ -4,6 +4,7 @@
   "token_budget": 1024,
   "authority_manifests": {
     "agent_guide": "AGENTS.md",
+    "metadata_index": "METADATA_INDEX.md",
     "pyproject": "pyproject.toml",
     "doc_index": "doc/INDEX.md",
     "gold_quality": "data/_meta/gold_quality.json",

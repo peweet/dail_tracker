@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import difflib
+import os
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,33 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _is_executable_file(candidate: Path) -> bool:
+    return candidate.is_file() and (os.name == "nt" or os.access(candidate, os.X_OK))
+
+
+def resolve_uv() -> str | None:
+    """Locate `uv` on PATH or in standard virtualenv and per-user tool directories."""
+    found = shutil.which("uv")
+    if found:
+        return found
+    binary = "uv.exe" if os.name == "nt" else "uv"
+    if sys.executable:
+        sibling = Path(sys.executable).parent / binary
+        if _is_executable_file(sibling):
+            return str(sibling)
+    try:
+        home = Path.home()
+    except RuntimeError:
+        return None
+    for candidate in (
+        home / ".local" / "bin" / binary,
+        home / ".cargo" / "bin" / binary,
+    ):
+        if _is_executable_file(candidate):
+            return str(candidate)
+    return None
 
 
 def normalized_export(text: str) -> list[str]:
@@ -21,7 +49,7 @@ def normalized_export(text: str) -> list[str]:
 
 
 def main() -> int:
-    uv = shutil.which("uv")
+    uv = resolve_uv()
     if not uv:
         print("FAIL  uv is not on PATH")
         return 1

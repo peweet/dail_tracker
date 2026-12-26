@@ -5,7 +5,8 @@ Streamlit app and an MCP server read it. The private planning engine is a separa
 `planning/product/`, with its own `AGENTS.md`.
 
 Automated checks enforce the coding conventions: `python tools/dev.py check` runs the local gates and
-`python -m pytest <file>` runs one test file. This file holds only what those checks cannot.
+`python -m pytest <file>` runs one test file. Start metadata lookups from [METADATA_INDEX.md](METADATA_INDEX.md)
+and [doc/PUBLIC_BRAIN.md](doc/PUBLIC_BRAIN.md). This file holds only what those checks cannot.
 
 ## Git ownership and closeout
 
@@ -60,6 +61,12 @@ The default fast lane is deterministic and excludes integration, external-source
 slow/stress, and symbolic-execution tests. Run those lanes explicitly when their seam changes.
 Use `tools/dev.py test-integration`, `tools/dev.py test-sources`, or `tools/dev.py test-slow`
 as the evidence scope requires.
+
+## Windows shell
+
+- PowerShell 5.1 tool shells reject `&&` and `||`; run separate lines checking `$LASTEXITCODE`, without assuming POSIX `rg`, `head`, `tail`, or `tr`.
+- Run Python via `.venv\Scripts\python.exe` (or `tools/dev_env.py` for private checks); pipe inline scripts via a multi-line `@'`...`'@` here-string piped to `& .venv\Scripts\python.exe -`.
+- User handover commands must be one command per line, valid in `cmd.exe` and PowerShell, with no inline comments or placeholders.
 
 ## Verification
 

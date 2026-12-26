@@ -11,7 +11,14 @@
 # check is local: it requires the private repository and cannot run in public CI.
 
 REPO_ROOT=$(git rev-parse --show-toplevel)
-for PY in "$REPO_ROOT/.venv/Scripts/python.exe" "$REPO_ROOT/.venv/Scripts/python" "$REPO_ROOT/.venv/bin/python" python3 python; do
+VENV_PARENT="$REPO_ROOT"
+if [ ! -d "$VENV_PARENT/.venv" ]; then
+  COMMON_GIT_DIR=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+  if [ -n "$COMMON_GIT_DIR" ]; then
+    VENV_PARENT=$(dirname "$COMMON_GIT_DIR")
+  fi
+fi
+for PY in "$VENV_PARENT/.venv/Scripts/python.exe" "$VENV_PARENT/.venv/Scripts/python" "$VENV_PARENT/.venv/bin/python" python3 python; do
   command -v "$PY" >/dev/null 2>&1 && break
 done
 
@@ -58,6 +65,29 @@ while read -r _local_ref local_sha _remote_ref remote_sha; do
   else
     range="$remote_sha..$local_sha"
     commits=$(git rev-list "$range") || exit 2
+  fi
+  # Mass-deletion brake (PM-2): block pushes deleting > 50 tracked files unless ALLOW_MASS_DELETE=1.
+  if [ "${ALLOW_MASS_DELETE:-0}" != "1" ]; then
+    DELETED_COUNT=0
+    if [ "$remote_sha" != "$ZERO" ]; then
+      DELETED_COUNT=$(git diff --diff-filter=D --name-only "$remote_sha" "$local_sha" | wc -l | tr -d '[:space:]')
+    elif [ -n "$commits" ]; then
+      oldest_line=$(git rev-list --topo-order --parents "$local_sha" --not --remotes | tail -n 1)
+      base_sha=$(printf '%s\n' "$oldest_line" | awk '{print $2}')
+      if [ -n "$base_sha" ]; then
+        DELETED_COUNT=$(git diff --diff-filter=D --name-only "$base_sha" "$local_sha" | wc -l | tr -d '[:space:]')
+      else
+        for del_sha in $commits; do
+          c_del=$(git diff-tree --root --no-commit-id --diff-filter=D -r --name-only "$del_sha" | wc -l | tr -d '[:space:]')
+          [ "${c_del:-0}" -gt "${DELETED_COUNT:-0}" ] && DELETED_COUNT="$c_del"
+        done
+      fi
+    fi
+    if [ "${DELETED_COUNT:-0}" -gt 50 ]; then
+      echo "pre-push: BLOCKED mass deletion of $DELETED_COUNT tracked files (threshold: > 50)." >&2
+      echo "pre-push: if this deletion is deliberate, re-run with ALLOW_MASS_DELETE=1." >&2
+      exit 1
+    fi
   fi
   # Inspect intermediate outgoing trees as well as the tip: removing a disclosed
   # name later in the same push does not remove its historical blob. New branches
@@ -119,7 +149,7 @@ if [ "${DAIL_SKIP_PUSH_GATE:-0}" != "1" ]; then
     echo "pre-push: ruff not in this environment; lint gate skipped (CI enforces)." >&2
   fi
   if "$PY" -m basedpyright --version >/dev/null 2>&1; then
-    (cd "$GATE_DIR" && "$PY" -m basedpyright --venvpath "$REPO_ROOT") || { echo "pre-push: basedpyright failed on the pushed commit -- fix, recommit, or DAIL_SKIP_PUSH_GATE=1 (CI will fail regardless)." >&2; exit 1; }
+    (cd "$GATE_DIR" && "$PY" -m basedpyright --venvpath "$VENV_PARENT") || { echo "pre-push: basedpyright failed on the pushed commit -- fix, recommit, or DAIL_SKIP_PUSH_GATE=1 (CI will fail regardless)." >&2; exit 1; }
   else
     echo "pre-push: basedpyright not in this environment; type gate skipped (CI enforces)." >&2
   fi

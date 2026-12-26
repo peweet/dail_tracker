@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import importlib.util
 import os
-import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -23,10 +22,20 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 PYTHON = sys.executable
+
+
 # rumdl has no `-m` shim (unlike ruff/basedpyright) — `python -m rumdl` errors looking
 # for a cargo-built binary. Resolve the console-script installed alongside PYTHON.
+def resolve_uv() -> str:
+    """Resolve `uv`, falling back to bare `'uv'` when no candidate exists on disk."""
+    from tools.check_dependency_state import resolve_uv as find_uv
+
+    return find_uv() or "uv"
+
+
 RUMDL = str(Path(PYTHON).parent / ("rumdl.exe" if os.name == "nt" else "rumdl"))
-UV = shutil.which("uv") or "uv"
+UV = resolve_uv() or "uv"
+_INITIAL_UV = UV
 # The fast lane leaves out: integration / bronze (need pipeline output beyond gold), sql (its own
 # task against committed gold), sources (external network; source health runs on a schedule in
 # nightly.yml), layers (the siting layer cache is not in the public checkout) and slow / crosshair
@@ -60,7 +69,7 @@ DEV_PROFILE_MODULES = (
     "polars",
     "sqlglot",
 )
-STDLIB_TASKS = frozenset({"job-status", "agent-text"})
+STDLIB_TASKS = frozenset({"job-status", "agent-text", "agent-roles"})
 # Without committed gold every SQL contract skips and the run goes falsely green.
 GOLD_SENTINEL = "data/gold/parquet/current_dail_vote_history.parquet"
 # Tasks whose tests read the committed gold instead of the small CI fixtures.
@@ -81,13 +90,26 @@ class Group:
     tasks: tuple[str, ...]
 
 
+def _resolve_venv_parent(root: Path = ROOT, python_bin: str = PYTHON) -> Path:
+    """Resolve the parent directory containing `.venv` across primary checkouts and linked worktrees."""
+    if (root / ".venv").is_dir():
+        return root
+    py_parents = Path(python_bin).absolute().parents
+    if len(py_parents) >= 3 and py_parents[1].name == ".venv":
+        return py_parents[2]
+    return root
+
+
 TASKS: dict[str, Task] = {
     "lint": Task("Ruff lint for the repository", ((PYTHON, "-m", "ruff", "check", "."),)),
     "format-check": Task(
         "Check formatting without changing files",
         ((PYTHON, "-m", "ruff", "format", "--check", "."),),
     ),
-    "type": Task("Run the scoped basedpyright contract", ((PYTHON, "-m", "basedpyright"),)),
+    "type": Task(
+        "Run the scoped basedpyright contract",
+        ((PYTHON, "-m", "basedpyright", "--venvpath", str(_resolve_venv_parent())),),
+    ),
     "lint-md": Task("Markdown lint via rumdl (informational — not in check/CI)", ((RUMDL, "check", "."),)),
     "firewall": Task(
         "Enforce the Streamlit data/logic boundary",
@@ -100,6 +122,10 @@ TASKS: dict[str, Task] = {
     "agent-text": Task(
         "Check agent instruction files: adapters, word budgets, dead pointers, one source, skill front matter",
         ((PYTHON, "tools/check_agent_text.py"),),
+    ),
+    "agent-roles": Task(
+        "Check that the generated subagent role files match their .codex/agents sources",
+        ((PYTHON, "tools/sync_agent_roles.py", "--check"),),
     ),
     # Same script as .githooks/pre-push and ci.yml. It was previously ONLY at those two points, so
     # a tracked file importing an untracked module surfaced either at push or in CI — or, locally,
@@ -249,6 +275,7 @@ CHECK_TASKS = (
     "firewall",
     "conventions",
     "agent-text",
+    "agent-roles",
     "untracked-imports",
     "mcp-catalog",
     "ui-contracts",
@@ -264,7 +291,8 @@ CHECK_TASKS = (
 # test/tools/test_ci_uses_dev_tasks.py fails when a job runs a check any other way.
 CI_GROUPS: dict[str, Group] = {
     "ci-lint": Group(
-        "The CI lint job", ("lint", "format-check", "doc-index", "mcp-catalog", "ui-contracts", "agent-text")
+        "The CI lint job",
+        ("lint", "format-check", "doc-index", "mcp-catalog", "ui-contracts", "agent-text", "agent-roles"),
     ),
     "ci-deps": Group("The CI deps job (runs when dependency inputs change)", ("lock",)),
     "ci-firewall": Group("The CI firewall job", ("firewall", "private-ip", "untracked-imports")),
@@ -422,8 +450,9 @@ def _reexec_in_dev_profile(args: list[str]) -> int | None:
     reexec_args = list(args)
     if reexec_args[0] == "verify" and "--no-cache" not in reexec_args:
         reexec_args.append("--no-cache")
+    uv_bin = UV if UV != _INITIAL_UV else (resolve_uv() or "uv")
     command = (
-        UV,
+        uv_bin,
         "run",
         *DEV_PROFILE_ARGS,
         "python",

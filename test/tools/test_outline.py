@@ -46,6 +46,116 @@ describe("store", () => {
 """
 
 
+MD = """---
+name: card
+# a comment in front matter
+---
+
+# Plan
+
+Intro text.
+
+## 1. Evidence
+
+```bash
+# not a heading
+## also not a heading
+```
+
+### 1.1 Totals ###
+
+Body.
+
+## 2. Work packages
+
+~~~
+# still not a heading
+~~~
+
+Last line.
+
+"""
+
+
+def test_markdown_headings_get_section_spans_outside_fences_and_front_matter(tmp_path):
+    plan = tmp_path / "PLAN.MD"
+    plan.write_text(MD, encoding="utf-8")
+
+    lines = outline.outline_file(plan)
+
+    assert lines[0].endswith("(28 lines, markdown headings, exact spans)")
+    assert lines[1:] == [
+        "   h1 Plan 6-27",
+        "   h2 1. Evidence 10-19",
+        "   h3 1.1 Totals 17-19",
+        "   h2 2. Work packages 21-27",
+    ]
+
+
+def test_show_prints_the_matching_section_numbered_in_one_call(tmp_path, capsys):
+    plan = tmp_path / "plan.md"
+    plan.write_text(MD, encoding="utf-8")
+
+    assert outline.main([str(plan), "--grep", "work packages", "--show"]) == 0
+
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        "   h2 2. Work packages 21-27",
+        "-- h2 2. Work packages 21-27",
+        "   21  ## 2. Work packages",
+        "   22  ",
+        "   23  ~~~",
+        "   24  # still not a heading",
+        "   25  ~~~",
+        "   26  ",
+        "   27  Last line.",
+    ]
+
+
+def test_show_prints_a_nested_span_once_and_names_what_the_line_budget_left_out(tmp_path, capsys):
+    source = tmp_path / "mod.py"
+    source.write_text(PY, encoding="utf-8")
+
+    assert outline.main([str(source), "--grep", "box", "--show"]) == 0
+    shown = capsys.readouterr().out.splitlines()
+    assert [line for line in shown if line.startswith("-- ")] == ["-- class Box 4-9"]
+    assert shown[-1] == "    9          return 2"
+
+    assert outline.main([str(source), "--grep", "box", "--show", "--max-lines", "3"]) == 0
+    capped = capsys.readouterr().out.splitlines()
+    assert [line for line in capped if line.startswith("-- ")] == [
+        "-- class Box 4-9: 6 lines, over the 3 left of --max-lines; narrow --grep or Read the span",
+        "-- def Box.open 5-6",
+        "-- async def Box.close 8-9: 2 lines, over the 1 left of --max-lines; narrow --grep or Read the span",
+    ]
+
+
+def test_show_needs_grep(tmp_path, capsys):
+    source = tmp_path / "mod.py"
+    source.write_text(PY, encoding="utf-8")
+
+    try:
+        outline.main([str(source), "--show"])
+    except SystemExit as stop:
+        assert stop.code == 2
+    else:
+        raise AssertionError("--show without --grep must be refused")
+    assert "--show needs --grep" in capsys.readouterr().err
+
+
+def test_directory_summary_counts_markdown_headings(tmp_path):
+    (tmp_path / "mod.py").write_text(PY, encoding="utf-8")
+    (tmp_path / "plan.md").write_text(MD, encoding="utf-8")
+
+    assert outline.outline_dir(tmp_path)[1:] == ["   mod.py 13 lines, 4 definitions", "   plan.md 28 lines, 4 headings"]
+
+
+def test_definitions_stays_code_only_so_a_diff_packet_for_markdown_is_unchanged(tmp_path):
+    plan = tmp_path / "plan.md"
+    plan.write_text(MD, encoding="utf-8")
+
+    assert outline.definitions(plan) == ([], "none")
+
+
 def test_python_spans_are_exact_and_untracked_files_work(tmp_path):
     source = tmp_path / "mod.py"
     source.write_text(PY, encoding="utf-8")

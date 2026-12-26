@@ -26,7 +26,7 @@ Compact (`<= 1,024` tokens) architectural map paired with [PUBLIC_MANIFEST.json]
 - **Coverage & schemas:** `data/_meta/gold_quality.json` and `data/_meta/*_coverage.json`
 - **Source & sandbox wiring:** [SOURCES.md](SOURCES.md) and [SANDBOX_MAP.md](SANDBOX_MAP.md)
 - **Money grains & joins:** [DATA_GRAINS.md](DATA_GRAINS.md) and [JOIN_MAP.md](JOIN_MAP.md)
-- **Doc index & refactor ledger:** [INDEX.md](INDEX.md) and `tools/refactor_ledger.jsonl`
+- **Doc index, metadata & ledger:** [METADATA_INDEX.md](../METADATA_INDEX.md), [INDEX.md](INDEX.md) and `tools/refactor_ledger.jsonl`
 
 ## 3. Domain Constants & Invariants
 
